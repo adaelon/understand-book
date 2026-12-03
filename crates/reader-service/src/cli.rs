@@ -14,9 +14,6 @@ extern "C" fn request_stop(_: libc::c_int) {
 }
 
 pub fn run() {
-    if crate::acp_evidence::serve_stdio_if_requested() {
-        return;
-    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--local-profile")) {
         if let Err(error) = serve_profile(std::env::args_os().skip(2).map(PathBuf::from).collect())
         {

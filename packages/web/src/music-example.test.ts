@@ -33,7 +33,7 @@ it('keeps inline examples in a table cell and retains copyable note labels', () 
   expect(root.querySelectorAll('td .music-example-note')).toHaveLength(4);
   const range = document.createRange(); range.selectNodeContents(root.querySelector('.music-example-inline')!);
   expect(answerNoteExcerpt(range, display[0].markdown, root)).toContain('C♯4 + E4 + A4 + E5');
-  expect(answerDisplayParts(parts, [], true)[0]).toMatchObject({ kind: 'html', html: expect.stringContaining('disabled') });
+  expect(answerDisplayParts(parts, [], { draft: true })[0]).toMatchObject({ kind: 'html', html: expect.stringContaining('disabled') });
 });
 
 it('offers the continuous motive as one clickable, copyable phrase', () => {

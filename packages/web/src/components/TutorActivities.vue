@@ -83,7 +83,7 @@ function focusResponse() {
 const answerDeliveries = new Map<Element, string[]>();
 const answerEnd = ref<HTMLElement>();
 function renderText(text: string) {
-  return answerDisplayParts(sourceMarkedParts(text, props.sources), props.sources)
+  return answerDisplayParts(sourceMarkedParts(text, props.sources), props.sources, { sourcePlacement: 'inline' })
     .map(part => part.kind === 'html' ? part.html : '').join('');
 }
 function invitationAnswerHost(activity: TutorActivity): HTMLElement | undefined {
@@ -103,9 +103,9 @@ function answerInvitationHost(): HTMLElement | undefined {
   return visibleActivities.value.map(invitationAnswerHost).find(Boolean);
 }
 function openSource(text: string, event: MouseEvent) {
-  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-answer-source-index]') : null;
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-answer-source-indices]') : null;
   if (!button || !(event.currentTarget as Element).contains(button)) return;
-  const part = sourceMarkedParts(text, props.sources)[Number(button.dataset.answerSourceIndex)];
+  const part = sourceMarkedParts(text, props.sources)[Number(button.dataset.answerSourceIndices)];
   if (part?.kind !== 'sources') return;
   event.stopPropagation();
   emit('source', part.source_ref_ids[0], button);

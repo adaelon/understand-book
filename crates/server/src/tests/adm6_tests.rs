@@ -61,7 +61,7 @@ fn next_review_fixture_request(fake: &tiny_http::Server) -> tiny_http::Request {
                     target_item_ids: vec![item_id.clone()], reason: None,
                 }).collect(),
             }).unwrap())
-        } else if system.starts_with("你整理 Understand Book 普通对话中已经发生的理解变化。") {
+        } else if system.starts_with("You record learning observations from completed Understand Book exchanges.") {
             let input: Value = serde_json::from_str(tail).unwrap();
             assert_eq!(input["trigger"], "after_turn");
             assert_eq!(input["teaching_context"]["status"], "observing");

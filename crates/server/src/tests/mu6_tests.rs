@@ -56,11 +56,11 @@ impl ModelAdapter for Probe {
                     .map(|value|value.get("model_body").cloned().unwrap_or(value)).unwrap_or(Value::Null)
             };
             let call = match n {
-                0 => Some(("w2-locate", "book.search_text", json!({"query":quote,"page_size":1}))),
+                0 => Some(("w2-locate", "book.search", json!({"query":quote,"limit":1}))),
                 1 => {
                     let located = result("w2-locate");
-                    let lid = located["occurrences"][0]["start_lid"].as_str()
-                        .unwrap_or_else(||panic!("lexical search must return a real locator: {located}"));
+                    let lid = located["hits"][0]["start_lid"].as_str()
+                        .unwrap_or_else(||panic!("book search must return a real locator: {located}"));
                     assert_eq!(lid, "1.1");
                     Some(("w2-read", "book.text", json!({"lid":lid})))
                 },
@@ -138,6 +138,70 @@ fn setup() -> (Fixture, Value, Value, Probe) {
     input["client_request_id"] = json!("key");
     input["message"] = json!("你好");
     (f, w, input, probe)
+}
+
+#[test]
+fn presentation_source_survives_page_cancel_and_claimed_recovery() {
+    for automatic in [true, false] {
+        let (f, w, mut question, probe) = setup();
+        let quote = f.access.library.lock().unwrap().load("A", &f.x).unwrap().book.text("1.1", None).unwrap();
+        configure(&f, &Probe { primary_quote: Some(quote.clone()), ..Default::default() });
+        if automatic {
+            question["presentation_requested"] = json!(true);
+        }
+        let (status, answer_run) = admit(&f, &w, &question);
+        assert_eq!(status, 202, "{answer_run}");
+        assert!(f.access.runs.run_one(&f.access).unwrap());
+        let original_id = answer_run["turn_id"].as_str().unwrap();
+        let answer = context(&f, &f.a).turn(original_id).unwrap()["turn"].clone();
+        assert_eq!(answer["status"], "completed", "{answer}");
+        assert_eq!(answer["outcome"]["incomplete"], false, "{answer}");
+        let w = f.get(&f.a, &w);
+        let mut page = Fixture::stamp(&w, "page");
+        page["message"] = json!("制作演示页");
+        page["session_id"] = question["session_id"].clone();
+        page["expected_chat_head"] = json!(original_id);
+        page["presentation_source_turn_id"] = json!(original_id);
+        page["client_request_id"] = json!("make-page");
+        let (status, page_run) = admit(&f, &w, &page);
+        assert_eq!(status, 202, "{page_run}");
+        let page_id = page_run["turn_id"].as_str().unwrap();
+        assert_ne!(page_id, original_id);
+        assert_eq!(admit(&f, &w, &page).1["turn_id"], page_id);
+        if automatic {
+            let cancelled = f.ok(&f.a, "POST", &format!("/api/agent/runs/{page_id}/cancel"), json!({}));
+            assert_eq!(cancelled["turn"]["status"], "cancelled");
+        } else {
+            *f.access.runs.fail_after.lock().unwrap() = Some("claimed");
+            assert_eq!(f.access.runs.run_one(&f.access).unwrap_err().error_code, "INJECTED_CRASH");
+        }
+        let f = reopen(f, &probe);
+        let w = f.action(&f.a, &w, "reopened", "attach", json!({}));
+        let mut replay = page.clone();
+        for (name, value) in Fixture::stamp(&w, "reopened").as_object().unwrap() {
+            replay[name] = value.clone();
+        }
+        replay["expected_chat_head"] = json!(page_id);
+        assert_eq!(admit(&f, &w, &replay).1["turn_id"], page_id);
+        replay["presentation_source_turn_id"] = json!(page_id);
+        assert_eq!(admit(&f, &w, &replay).1["error_code"], "REQUEST_KEY_CONFLICT");
+        assert_eq!(context(&f, &f.a).turn(original_id).unwrap()["turn"], answer);
+        let page_turn = context(&f, &f.a).turn(page_id).unwrap()["turn"].clone();
+        assert_eq!(page_turn["domain"]["presentation_source_turn_id"], original_id);
+        assert_eq!(page_turn["goal_ref"]["id"], answer["goal_ref"]["id"]);
+        assert_eq!(page_turn["status"], if automatic { "cancelled" } else { "failed" });
+        let source_id = {
+            let handle = f.access.users.lock().unwrap().get("A", "now").unwrap();
+            let user = handle.lock().unwrap();
+            let session = user.agent_history.sessions.iter().find(|session| session.id == page["session_id"]).unwrap();
+            assert_eq!(session.turns.len(), 2);
+            assert_eq!(session.goals.len(), 1);
+            assert!(session.goals[0].objective_gap(0, 0).is_some());
+            session.turns[0].source_bindings[0].source_ref_id.clone()
+        };
+        let source = f.action(&f.a, &w, "reopened", "agent/source.resolve", json!({"turn_id":original_id,"source_ref_id":source_id}));
+        assert_eq!(source["result"]["highlighted_quote"], quote, "{source}");
+    }
 }
 
 #[test]

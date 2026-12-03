@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
+mod reading;
+pub(crate) use reading::{reading_specs, source_spec};
+
 pub const TOOL_EXPOSURE_PLAN_VERSION: &str = "tool_exposure_plan.v2";
 pub const TOOL_SEARCH_RESULT_VERSION: &str = "tool_search_result.v2";
 pub const TURN_INTENT_CLASSIFIER_VERSION: &str = "turn_intent_classifier.v1";
@@ -392,7 +395,7 @@ pub struct ToolExposureState {
     activated: BTreeSet<String>,
     pub(crate) video_available: bool,
     pub(crate) music_available: bool,
-    pub(crate) pending_source_images: bool,
+    pub(crate) has_video_evidence: bool,
     pub(crate) presentation_unavailable_reason: Option<&'static str>,
     explicit_reader_mutation_intent: bool,
     action_hints: BTreeSet<TurnIntentHint>,
@@ -514,11 +517,25 @@ impl ToolExposurePlan {
         state: &ToolExposureState,
         model_specs: &[ToolSpec],
     ) -> Self {
+        Self::build_for_sampling(registry, model, context, state, model_specs, false)
+    }
+
+    pub(crate) fn build_for_sampling(
+        registry: &ToolRegistry,
+        model: &ModelRuntimeProfile,
+        context: &ToolExposureContext,
+        state: &ToolExposureState,
+        model_specs: &[ToolSpec],
+        ordinary_reading: bool,
+    ) -> Self {
         let model_spec = |registration: &crate::tool_registry::ToolRegistration| {
             model_specs.iter().find(|spec| spec.name == registration.spec.name)
                 .unwrap_or(&registration.spec).clone()
         };
-        let tutor_slot = usize::from(registry.registration("tutor.step").is_some() && state.activated.contains("tutor.step"));
+        let tutor_slot = usize::from(registry.registration("tutor.step").is_some()
+            && (state.is_activated("tutor.step") || (!ordinary_reading
+                && state.is_activated("presentation.author")
+                && model_specs.iter().any(|spec| spec.name == "tutor.step"))));
         let batch_read_slot = usize::from(
             registry.registration("book.text_batch").is_some()
                 && state.is_activated("book.text_batch"),
@@ -531,7 +548,7 @@ impl ToolExposurePlan {
         let source_slot = usize::from(
             registry.registration("source.present").is_some()
                 && context.permissions.allow_source_presentation
-                && (context.evidence_state.has_observed_evidence() || state.pending_source_images),
+                && (context.evidence_state.has_observed_evidence() || state.has_video_evidence),
         );
         let workspace_goal_slot = usize::from(registry.registration("workspace.goal.update").is_some());
         let workspace_records_slot = usize::from(registry.registration("workspace.records.read").is_some());
@@ -547,7 +564,9 @@ impl ToolExposurePlan {
             .registrations()
             .iter()
             .map(|registration| {
-                let (disposition, reason) = if registration.handler == ToolHandlerId::TutorStep && tutor_slot == 1 {
+                let (disposition, reason) = if ordinary_reading && reading::on_demand(registration.handler) {
+                    (ToolExposureDisposition::Deferred, ToolExposureReason::CapabilityDeferred)
+                } else if registration.handler == ToolHandlerId::TutorStep && tutor_slot == 1 {
                     (ToolExposureDisposition::Direct, ToolExposureReason::RuntimeOwned)
                 } else if registration.handler == ToolHandlerId::BookTextBatch && batch_read_slot == 1 {
                     (ToolExposureDisposition::Direct, ToolExposureReason::CoreRead)
@@ -555,9 +574,9 @@ impl ToolExposurePlan {
                     && state.presentation_unavailable_reason.is_some()
                 {
                     (ToolExposureDisposition::Hidden, ToolExposureReason::PresentationUnavailable)
-                } else if registration.handler == ToolHandlerId::SourcePresent && state.pending_source_images && context.permissions.allow_source_presentation {
-                    // These images are included in the next request. A source call
-                    // executes only after that request successfully observed them.
+                } else if registration.handler == ToolHandlerId::SourcePresent && state.has_video_evidence && context.permissions.allow_source_presentation {
+                    // Pending frames will have reached this sampling before a
+                    // reference to one can execute.
                     (ToolExposureDisposition::Direct, ToolExposureReason::EvidenceAvailable)
                 } else if matches!(registration.handler, ToolHandlerId::MusicRead | ToolHandlerId::MusicExample | ToolHandlerId::MusicInteract) && !state.music_available {
                     (ToolExposureDisposition::Hidden, ToolExposureReason::ProfileMismatch)
@@ -986,7 +1005,9 @@ pub fn resolve_capabilities(
     let mut candidates = Vec::new();
     let mut blocked = Vec::new();
     for (index, registration) in registry.registrations().iter().enumerate() {
-        if matches!(registration.handler, ToolHandlerId::ToolSearch | ToolHandlerId::AgentProgress) {
+        if registration.handler == ToolHandlerId::ToolSearch || (registration.handler == ToolHandlerId::AgentProgress
+            && sampled_plan.entry(&registration.spec.name).is_none_or(|entry|
+                entry.disposition != ToolExposureDisposition::Deferred)) {
             continue;
         }
         // Batch reading is enabled by the locator ledger, not discovered. An
@@ -1168,9 +1189,11 @@ pub fn resolve_capabilities(
         .into_iter()
         .map(|candidate| {
             let registration = &registry.registrations()[candidate.index];
+            let spec = sampled_plan.visible_tools.iter().find(|tool| tool.name == registration.spec.name)
+                .unwrap_or(&registration.spec);
             ToolSearchMatchV2 {
                 name: registration.spec.name.clone(),
-                description: registration.spec.description.clone(),
+                description: spec.description.clone(),
                 use_when: registration.routing_card.use_when.clone(),
                 avoid_when: registration.routing_card.avoid_when.clone(),
                 score: candidate.score,

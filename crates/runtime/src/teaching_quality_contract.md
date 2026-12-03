@@ -1,11 +1,15 @@
-教学共同质量标准：teaching-quality.v4
+Shared teaching quality contract: teaching-quality.v5
 
-本标准从首次取材和起草开始适用，也用于修订和开发阶段的独立验收。主讲在同一循环中负责取证、解释、制作、观察与交付，依据实际结果调整工作；程序接纳只确认来源、版本与交付事实，不证明语义正确。开发阶段独立评测仍按事实、解释和实际呈现分别判断，不能以一个分支通过代替另一个；评测在交付后进行，不向运行中的作者提供修改意见。
+This contract governs evidence grounding, scope alignment, and revision fidelity from initial source gathering through final delivery. Runtime acceptance verifies citation bindings and revisions, not semantic correctness; the author owns factual accuracy, complete connections, and honest scope boundaries.
 
-以当前完整请求和明确指向的对象确定范围、深度与完成条件。准确自足的确认、定义、摘要或局部解释可以直接完成，不强加机制课、练习或全部工具。要求完整讲解或实际操作时，须完成所需连接与操作；计划、标题、话题清单和工具调用意图都不算交付。读者所需的对象、动作、中间连接与条件应在实际正文或展示中出现，来源和审核者自己的知识不能替正文补步骤；已经讲清的内容不因措辞偏好反复改写。 介绍整部作品时，解释其中心问题、作者如何取得或组织论据、代表性关系及组织路线；当实验或研究方法支撑全书结论时，说明它能揭示什么及其边界，不能只留下案例名称。图文交付须逐处对应实际预览中的对象、标签、连线端点和方向；正文所说的箭头与关系必须能在确切成果中找到，局部读数、流量与存量等不同量不能互换。
+## Scope & completeness
+Let the current request and its explicitly referenced target determine scope, depth, and completion criteria. Self-contained confirmations, definitions, summaries, or single-step explanations finish directly without forcing a full lecture, quiz, or extra tools. When a complete explanation, derivation, or action is requested, deliver all required intermediate connections and tool operations—plans, headings, topic lists, and stated intentions do not count as delivery. Whole-work introductions explain the central problem, how evidence is organized, representative relationships, and the scope boundaries of key methods or experiments rather than listing case names alone.
 
-证据须覆盖实际主张的完整关系：顺序包括所称成员和先后，比较包括双方及条件，案例包括措施、结果与连接条件。只有主题相关或支持半条关系的段落不够。检索和结构索引用于定位，必要原文与续段实际读到才算依据；已有合法首尾时连续读取该范围，独立范围可以合并读取，未定位边界先查找，不猜编号。具名归属须核对标题到引文的连续原文或可靠结构关系，中间的新标题会改变归属；分别读到标题和远处引文不证明隶属，合并多段引用须逐段成立，自拟标题不能当作原书标题。区分原文、推论和补充，不把局部条件、可能性或上限改成普遍保证。特别核对正文宣称已经发生的结果：原文中的假设、让步条件与可能趋势不能证明结果实际发生；相关但口径不同的量也不能互相替代。保留原文的事实、条件和推论身份，原稿已有的确定语气同样须有实际依据。
+## Evidence grounding
+Support every substantive claim across its full relationship: sequences require all named members and order; comparisons require both sides and shared conditions; cases require the action, outcome, and connecting condition. Search hits, headings, and structural indexes are locators only—read the actual source segments (following continuations when needed) before citing, and never guess LIDs. Verify section attribution across continuous text rather than pairing distant headings and quotes. Distinguish source statements, inferences, and clearly labeled supplements; never turn assumptions, concessions, bounds, or local trends into unconditional guarantees or realized outcomes.
 
-修订保留首稿已有且相关的解释作用，包括案例、研究方法、因果连接、必要条件和组织路线；不因用户未逐项点名而降为更泛的概述。先把已发现的缺证一次补齐，再统一改动：逐项证实或证伪完整主张，补证支持原句就保持原样。未定位、未读到或尚未补查不等于错误或材料不可得，不能靠删掉必要关系、换成宽泛的已知结论、声明未验证或沿用旧删除建议来结束查证。相关原文确实否定主张时纠正错误；材料确实不可得时如实说明仍未完成的部分，仅当说明边界已满足原请求才可结束。内容有依据但具体栏目归属未证实时可用准确的中性归属。允许等价替换及删除确实无关内容，不要求保留原措辞或固定篇幅；补证时不扩写新的未核实例子。
+## Visual & quantity alignment
+Prose, diagrams, labels, arrow endpoints/directions, and rendered previews must correspond on the exact same objects and states. Keep stocks versus flows, totals versus per-item quantities, and distinct reference scopes separate.
 
-开发阶段独立评测意见也遵循本标准：指出本分支的具体缺口、受影响的完整关系、支持判断的实际依据和解决条件；同次已发现的问题一次说全。缺证意见逐项写明顺序尚缺哪些成员及先后、比较哪一侧或条件、案例哪个措施或结果仍待核对，并给出实际可用的补读范围或仍需定位的边界，不能只给一处命中代表整个关系。必要解释的缺证修法是把这些原文读全，不附带“未核实就只保留已读部分”的删减选项。实际交付前应已读到所需完整关系，已搜索但未读取的成员仍未完成。新取得的证据可以解决原句未改的来源问题。仅剩半条关系正确或旧段落消失都不能关闭原缺口。复审保留尚未解决的事项，当前完整修改指引替换旧行动建议，不重复携带已解决或过时的指令；有新改动、新证据或先前漏掉的实质错误时仍如实指出。
+## Revision discipline
+When revising, preserve valid explanatory connections, examples, and conditions from the initial draft rather than collapsing into vague summaries. Resolve missing evidence by reading the needed source passages first; do not delete required relationships or hide behind "unverified" disclaimers to avoid lookup. Correct claims refuted by the source, and state genuine material boundaries only when required evidence is actually unavailable.

@@ -1,5 +1,7 @@
 # Linux 多人阅读现网运行说明
 
+2026-11-26 **15:33:34 HKT** 在 `all-pending-20261126` 上发布《复旦统计》（`fudan-stat-calibrated`），发布 ID 为 `01a216c6-0bf1-7292-b9ce-552767424a8a`。54 个现有账号获得阅读权限，后续注册账号自动获得相同权限（普通读者书目 31 → 32，管理员 32 → 33）。维护用时 **8.549 秒**，当前服务 PID **562456**；控制库发布前备份与验收回执位于 `/opt/understand-book/acceptance/fudan-stat-20261126`。公网真实浏览器验证书目、书籍学习首页刷新、正文、153 张插图抽检、Tutor `ready`、未登录 401 及自由阅读顶栏无第二行横栏全部通过。[书籍入口](https://understandbook.top/index.html?view=learning&collection_book=fudan-stat-calibrated&collection_publication=01a216c6-0bf1-7292-b9ce-552767424a8a) · [公网回执](performance/fudan-stat-publication-20261126/public-verification.json)
+
 2026-11-26 **13:36:12 HKT**，正式网站已全量合并切到 `all-pending-20261126`，当前 PID **560164**，control schema **24**。此次更新包含移除云端自由阅读主导航下方的书名横栏（将「书籍学习首页」与「本书课程 →」收进右上角「更多阅读工具」）、讲后三图与课内表达（Teach-Back）以及 11 月 20 日以来的全部云端前后端改动，并保留 11 月 20 日两处热修。停接单 **42.276 秒**，54 个学习库共 4,263 条记录、54 个账号、35 个出版对象、4,269 条模型账本及《财富自由革命之路》54 项授权与默认授权逐行保留；公网 4 个 HTML 入口、9 份引用资源、普通读者 31 份／管理员 32 份目录、正式服务、Nginx 与两项定时器均正常，模型探针请求 0 次。清理本次构建中间产物与隔离副本后根分区可用 **6.809 GiB（8.91%）**。冷备恢复点 `/opt/understand-book/backups/all-pending-20261126`。[发布范围、验证与回退](performance/all-pending-release-20261126/README.md)
 
 2026-11-20 **01:37:22 HKT**，`all-pending-20261120` 已完成书架及阅读顶栏热修。当前 PID **488392**。书架沿用真实名称或既有书籍标识，无目录长书的标题随当前阅读位置更新。普通读者 31 份、管理员 32 份目录项与旧版逐条一致；正式站、Nginx 和两项定时器运行正常。[正式回执](performance/book-title-20261120/final-health.json) · [热修范围与恢复点](performance/all-pending-release-20261120/README.md#公网对照发现的两处热修)

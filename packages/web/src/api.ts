@@ -41,7 +41,7 @@ export interface BoardSourceReadResponse {
   published_book_ref?: PublishedBookRef;
   source_lid: string;
   focus_lid: string;
-  segments: { lid: string; kind: string; text: string; highlights: { start: number; end: number }[] }[];
+  segments: { lid: string; kind: string; text: string; start?: number; highlights: { start: number; end: number }[] }[];
   // Cursors identify the included edge leaf; before/after exclude that anchor.
   previous_lid: string | null;
   next_lid: string | null;
@@ -1197,6 +1197,8 @@ export interface AgentChatTurn {
   video_question?: import("../../core/src/generated/VideoQuestionContext").VideoQuestionContext | null;
   published_book_ref?: import('./reader-context').PublishedBookRef | null;
   domain?: {
+    presentation_requested?: boolean;
+    presentation_source_turn_id?: string;
     course_retry_context?: AgentChatMeta['course_context'];
     teach_back_attempts?: { operation_id: string; expression_id: string }[];
     local_agent?: { id: string; name: string };
@@ -1339,7 +1341,6 @@ export interface AgentChatMeta {
   expression_id?: string;
   operation_id?: string;
   retry_of?: string;
-  local_agent_id?: string;
   course_context?: { run_id: string; revision: number; surface: 'course' | 'source' | 'experiment'; exploration?: import('./generated/CourseResourceState').CourseResourceState };
   knowledge_focus?: {reference:import('./generated/KnowledgeReference').KnowledgeReference;node_id:string};
   understanding_ref?: import('./note-thinking').UnderstandingReference;
@@ -1368,6 +1369,7 @@ export interface AgentChatMeta {
   goal_id?: string;
   goal_action?: "cancel" | "replace";
   presentation_requested?: boolean;
+  presentation_source_turn_id?: string;
   presentation_follow_up?: import("./generated/PresentationFollowUp").PresentationFollowUp;
   display_user?: string;
   question_anchor_lid?: string | null;

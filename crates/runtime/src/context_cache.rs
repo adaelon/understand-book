@@ -12,6 +12,7 @@ pub(super) struct InlineContextCache {
     remaining: usize,
     admitted: Vec<base_schema::Span>,
     teaching: bool,
+    explicit_selection: bool,
     question: String,
     last_reading: Option<ReadingSupport>,
 }
@@ -22,6 +23,7 @@ impl Default for InlineContextCache {
             remaining: TURN_INLINE_BYTES,
             admitted: Vec::new(),
             teaching: false,
+            explicit_selection: false,
             question: String::new(),
             last_reading: None,
         }
@@ -305,6 +307,7 @@ impl InlineContextCache {
         body: &mut Value,
         book: &Book,
         limit: usize,
+        ordinary_reading: bool,
         evidence: &mut TurnEvidenceLedger,
     ) {
         if !tool.starts_with("book.")
@@ -356,7 +359,16 @@ impl InlineContextCache {
             };
             plan = book.reading_support(query, anchor, args["within_lid"].as_str(), focus);
         }
-        if let Some(plan) = &plan {
+        let continuation = if ordinary_reading && !self.explicit_selection && tool == "book.search"
+            && args["within_lid"].is_null()
+            && matches!(focus, None | Some(book_tool_contracts::ReadingFocus::Explanation)) {
+            args["query"].as_str().zip(body["hits"][0]["start_lid"].as_str())
+                .and_then(|(query, anchor)| book.reading_continuation(query, anchor))
+        } else { None };
+        if let (Some(focused), Some(linked)) = (&mut plan, &continuation) {
+            focused.connection.clone_from(&linked.connection);
+        }
+        if let Some(plan) = plan.as_ref().or(continuation.as_ref()) {
             self.attach_reading(body, plan, limit);
         }
         let mut candidates = Vec::new();
@@ -415,6 +427,16 @@ impl InlineContextCache {
                         candidates.push(read(&next.passage));
                     }
                 }
+            }
+        }
+        if let Some(next) = continuation.as_ref().and_then(|support| support.connection.as_ref()) {
+            // Keep the leading local hit, then spend one existing slot on the
+            // relevant continuation instead of a third hit from the same section.
+            let read = read_call(&next.passage.lid, next.passage.end_lid.as_deref());
+            if !candidates.first().is_some_and(|first| contains_read(book, first, &next.passage.lid)) {
+                candidates.retain(|candidate| !contains_read(book, candidate, &next.passage.lid));
+                candidates.insert(1.min(candidates.len()), read);
+                candidates.truncate(3);
             }
         }
         for args in candidates {
@@ -508,6 +530,7 @@ impl InlineContextCache {
         }
         let mut candidates = Vec::new();
         let selected = evidence.teaching_source_ranges();
+        self.explicit_selection = !selected.is_empty();
         for range in &selected {
             if let Some(spans) = evidence_intervals(book, range) {
                 self.admitted.extend(
@@ -745,6 +768,94 @@ mod tests {
         serde_json::to_value(book.search_ranked(query, None, 8).unwrap()).unwrap()
     }
 
+    #[test]
+    fn ordinary_continuation_needs_an_authored_dependency_and_shared_topic() {
+        let book = indexed_book();
+        let mut outline: read_tools::BookStructureSidecar = serde_json::from_str(include_str!(
+            "../../book-tool-contracts/fixtures/example-book/book_structure.json")).unwrap();
+        let unit = |lid: &str, prerequisites: &[&str]| {
+            let mut unit = outline.spine[0].clone();
+            unit.lid = lid.into();
+            unit.summary.evidence_lids = vec![lid.into()];
+            unit.depends_on = prerequisites.iter().map(|s| s.to_string()).collect();
+            unit
+        };
+        outline.spine = vec![unit("1.1", &[]), unit("1.3", &[]), unit("1.5", &["1.1"])];
+        let book = book.with_book_structure(Some(outline));
+        let linked = book.reading_continuation("Explain Inline", "1.1").unwrap().connection.unwrap();
+        assert_eq!((linked.from.as_str(), linked.to.as_str(), linked.passage.lid.as_str()), ("1.5", "1.1", "1.5"));
+        assert!(book.reading_continuation("Explain logging", "1.1").is_none());
+        assert!(book.reading_continuation("Explain Inline", "1.3").is_none());
+    }
+
+    #[test]
+    #[ignore = "offline replay requires UB_READING_CONTINUATION_BOOK"]
+    fn ordinary_continuation_replays_wealth_host_searches() {
+        let book = Book::load(&std::env::var("UB_READING_CONTINUATION_BOOK").unwrap()).unwrap();
+        let tutor = json!({"status":"observing"});
+        let actual = book.text("35.2", None).unwrap();
+        let later = book.reading_continuation("复利定律", "65.3").unwrap();
+        assert_eq!(later.connection.unwrap().passage.lid, "67.3");
+        let registry = resident_tool_registry();
+        let policy = registry.registration("book.search").unwrap().output_policy;
+        let replay = |input: Value, selected: bool, remaining: usize| {
+            let mut cache = InlineContextCache::for_turn(input["query"].as_str().unwrap(), Some(&tutor));
+            cache.remaining = remaining;
+            let mut evidence = TurnEvidenceLedger::default();
+            if selected {
+                evidence.observe(EvidenceRange {start_lid:"34.15".into(),end_lid:"34.15".into(),ranges:vec![]});
+            }
+            let mut locators = TurnLocatorLedger::default();
+            cache.start_turn(&book, &[], Some(&tutor), &mut locators, &mut evidence);
+            let args = input.to_string();
+            let hits = book.search_for_reading(&serde_json::from_value(input).unwrap()).unwrap();
+            let raw = serde_json::to_string(&hits).unwrap();
+            let projected_policy = cache.projection_policy("book.search", policy, policy.max_model_body_bytes, &book);
+            let mut body = crate::tool_result::project_tool_result(
+                "book.search", &args, &raw, projected_policy, policy.max_model_body_bytes, &book).model_body;
+            cache.enrich("book.search", &args, &mut body, &book, policy.max_model_body_bytes, true, &mut evidence);
+            assert!(size(&body) <= policy.max_model_body_bytes);
+            observe_inline(&mut evidence, &body, &book);
+            observe_locations(&mut locators, &body, &book);
+            (body, evidence, locators)
+        };
+        let desktop = json!({"query":"布雷顿森林体系 黄金 美元 储备货币 金本位 取代"});
+        let cloud = json!({"query":"布雷顿森林体系 取代 金本位 黄金","limit":10});
+        for (host, input) in [("desktop", desktop.clone()), ("cloud", cloud.clone())] {
+            let (body, evidence, locators) = replay(input, false, TURN_INLINE_BYTES);
+            let cache = &body["context_cache"];
+            assert_eq!(cache["reading"]["connection"]["passage"]["lid"], "35.2");
+            let items = cache["inline"].as_array().unwrap();
+            assert!(items.len() <= 3);
+            assert_eq!(items[1]["result"]["text"], actual);
+            assert!(evidence.prepare_present(&book, &json!({"quote":actual}).to_string()).is_ok());
+            assert!(authorize_book_text(r#"{"lid":"35.2"}"#, &locators).is_ok());
+            println!("{host} first hit {}, delivered {}, cache {} bytes, tool result {} bytes",
+                body["hits"][0]["start_lid"], json!(items.iter().map(|item| &item["arguments"]["lid"]).collect::<Vec<_>>()),
+                size(cache), size(&body));
+        }
+        let (focused, _, _) = replay(json!({"query":desktop["query"],"focus":"explanation"}), false, TURN_INLINE_BYTES);
+        assert_eq!(focused["context_cache"]["reading"]["connection"]["passage"]["lid"], "35.2");
+        assert!(focused["context_cache"]["inline"].as_array().unwrap().iter()
+            .any(|item| item["result"]["text"] == actual));
+        let (hint, evidence, locators) = replay(desktop.clone(), false, 800);
+        assert_eq!(hint["context_cache"]["reading"]["connection"]["passage"]["lid"], "35.2");
+        assert!(hint["context_cache"]["inline"].is_null());
+        assert!(evidence.teaching_source_ranges().is_empty());
+        assert!(authorize_book_text(r#"{"lid":"35.2"}"#, &locators).is_ok());
+        for (case, input, selected) in [
+            ("specific detail", json!({"query":"马歇尔计划"}), false),
+            ("separate chapter", json!({"query":"雷达"}), false),
+            ("chapter scope", json!({"query":desktop["query"],"within_lid":"34"}), false),
+            ("selection", cloud, true),
+        ] {
+            let (body, _, _) = replay(input, selected, TURN_INLINE_BYTES);
+            assert!(body["context_cache"]["reading"]["connection"].is_null(), "{case}");
+            assert!(body["context_cache"]["inline"].as_array().into_iter().flatten()
+                .all(|item| item["arguments"]["lid"] != "35.2"), "{case}");
+        }
+    }
+
     fn indexed_book() -> Book {
         let unrelated = "计算实例外部的会话日志。".repeat(260);
         let paragraphs = [
@@ -799,6 +910,7 @@ mod tests {
             &mut body,
             &b,
             16 * 1024,
+            false,
             &mut ev,
         );
         let inline = &body["context_cache"]["inline"];
@@ -884,7 +996,7 @@ mod tests {
         let mut body = search(&b, "Inline Spill");
         let mut evidence = TurnEvidenceLedger::default();
         let mut cache = InlineContextCache::default();
-        cache.enrich("book.search", "{}", &mut body, &b, 16 * 1024, &mut evidence);
+        cache.enrich("book.search", "{}", &mut body, &b, 16 * 1024, false, &mut evidence);
         let inline = body["context_cache"]["inline"].as_array().unwrap();
         assert_eq!(
             inline.len(),
@@ -914,6 +1026,7 @@ mod tests {
             &mut again,
             &b,
             16 * 1024,
+            false,
             &mut evidence,
         );
         assert!(again["context_cache"]["inline"].is_null());
@@ -1009,6 +1122,7 @@ mod tests {
             &mut projected.model_body,
             &b,
             4000,
+            false,
             &mut evidence,
         );
         cache.cite_read(
@@ -1057,6 +1171,7 @@ mod tests {
             &mut complete,
             &b,
             4000,
+            false,
             &mut evidence,
         );
         cache.cite_read(
@@ -1096,6 +1211,7 @@ mod tests {
             &mut body,
             &b,
             16 * 1024,
+            false,
             &mut TurnEvidenceLedger::default(),
         );
         let receipt = tool_receipt(
@@ -1156,6 +1272,7 @@ mod tests {
             &mut body,
             &b,
             size(&before),
+            false,
             &mut evidence,
         );
         assert_eq!(body, before);
@@ -1250,6 +1367,7 @@ mod tests {
                     &mut projected.model_body,
                     &b,
                     policy.max_model_body_bytes,
+                    false,
                     &mut evidence,
                 );
                 assert!(size(&projected.model_body) <= policy.max_model_body_bytes);
@@ -1322,7 +1440,7 @@ mod tests {
             &b,
         )
         .model_body;
-        cache.enrich("book.search", "{}", &mut body, &b, 16 * 1024, &mut evidence);
+        cache.enrich("book.search", "{}", &mut body, &b, 16 * 1024, false, &mut evidence);
         let inline = body["context_cache"]["inline"].as_array().unwrap();
         let exact = b.text("1.36.6.3", Some("1.36.6.10")).unwrap();
         assert!(

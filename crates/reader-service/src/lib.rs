@@ -31,7 +31,7 @@ use memory::{
 use read_tools::{
     disambiguate_source_labels, Book, ContentProfileId, EvidenceRange, PaperLandmarkKind,
     PaperLexiconEntry, PaperMinimapBase, PaperRegionKind, ReaderLayoutAction, ResolvedSource,
-    SourceSelectedRange, SourceTextRange, ToolError,
+    ToolError,
 };
 use reader::{
     project_paper_minimap_lens, PaperMinimapActor, PaperMinimapApplyOutcome, PaperMinimapCommand,
@@ -149,6 +149,7 @@ pub mod board_understanding;
 pub mod tutor_api;
 pub mod teaching;
 pub mod presentation_author;
+pub mod presentation_phase;
 pub mod presentation_source;
 pub mod presentation_plot;
 pub mod presentation_sandbox;
@@ -1690,8 +1691,9 @@ fn precommit_agent_turn_with_goal(
         let index = selected_agent_session_index(&state.user.agent_history, book_id, state.workspace.selected_chat.as_deref())
             .ok_or_else(|| agent_history_internal("selected session missing"))?;
         let mut session = state.user.agent_history.sessions[index].clone();
+        let source_goal = presentation_phase::source_goal(&mut session, domain.as_ref().and_then(|d| d.presentation_source_turn_id.as_deref()))?;
         let turn_ref = append_pending_agent_turn(&mut session, user, question_anchor_lid, question_quote,
-            presentation_follow_up, teaching_ref, requested_goal_id, goal_action,
+            presentation_follow_up, teaching_ref, source_goal.as_deref().or(requested_goal_id), goal_action,
             state.workspace.publication.as_ref().map(|p| p.reference.clone()).or_else(|| video_question.as_ref().map(|q| q.publication.clone())).or_else(|| music_question.as_ref().map(|q| q.publication.clone())), None, require_presentation, now)?;
         session.turns.last_mut().unwrap().video_question = video_question.clone();
         session.turns.last_mut().unwrap().music_question = music_question.clone();
@@ -1700,9 +1702,7 @@ fn precommit_agent_turn_with_goal(
             session.turns.last_mut().unwrap().board_follow_up = domain.board_context.as_ref().map(|context| context.follow_up.clone());
             session.turns.last_mut().unwrap().domain = domain;
         }
-        if session.turns.last().unwrap().domain.local_agent.is_none() {
-            session.turns.last_mut().unwrap().domain.provider_binding = state.services.provider_binding.clone();
-        }
+        session.turns.last_mut().unwrap().domain.provider_binding = state.services.provider_binding.clone();
         session.turns.last_mut().unwrap().domain.choice_event = interaction_input::choice_event(
             &state.user, session.turns.last().unwrap().domain.interaction.as_ref(), &turn_ref, now)?;
         let messages = session.messages.clone();
@@ -1714,8 +1714,9 @@ fn precommit_agent_turn_with_goal(
     let session_index = selected_agent_session_index(&candidate, book_id, state.workspace.selected_chat.as_deref())
         .unwrap_or_else(|| ensure_active_agent_session(&mut candidate, book_id, now));
     let session = &mut candidate.sessions[session_index];
+    let source_goal = presentation_phase::source_goal(session, domain.as_ref().and_then(|d| d.presentation_source_turn_id.as_deref()))?;
     let turn_ref = append_pending_agent_turn(session, user, question_anchor_lid, question_quote,
-        presentation_follow_up, teaching_ref, requested_goal_id, goal_action,
+        presentation_follow_up, teaching_ref, source_goal.as_deref().or(requested_goal_id), goal_action,
         state.workspace.publication.as_ref().map(|p| p.reference.clone()).or_else(|| video_question.as_ref().map(|q| q.publication.clone())).or_else(|| music_question.as_ref().map(|q| q.publication.clone())), None, require_presentation, now)?;
     session.turns.last_mut().unwrap().video_question = video_question.clone();
     session.turns.last_mut().unwrap().music_question = music_question.clone();
@@ -1724,9 +1725,7 @@ fn precommit_agent_turn_with_goal(
         session.turns.last_mut().unwrap().board_follow_up = domain.board_context.as_ref().map(|context| context.follow_up.clone());
         session.turns.last_mut().unwrap().domain = domain;
     }
-    if session.turns.last().unwrap().domain.local_agent.is_none() {
-        session.turns.last_mut().unwrap().domain.provider_binding = state.services.provider_binding.clone();
-    }
+    session.turns.last_mut().unwrap().domain.provider_binding = state.services.provider_binding.clone();
     session.turns.last_mut().unwrap().domain.choice_event = interaction_input::choice_event(
         &state.user, session.turns.last().unwrap().domain.interaction.as_ref(), &turn_ref, now)?;
     let messages = session.messages.clone();
@@ -10991,43 +10990,28 @@ fn verified_question_evidence(book: &Book, quote: Option<&AskQuote>) -> Vec<Evid
             return Vec::new();
         }
     }
-    let mut evidence = Vec::new();
-    let mut current: Option<EvidenceRange> = None;
+    let mut spans = Vec::with_capacity(ranges.len());
     for selected in ranges {
-        let source_range = SourceSelectedRange {
-            lid: selected.lid.clone(),
-            range: SourceTextRange {
-                start: selected.range.start,
-                end: selected.range.end,
-            },
-        };
-        let mut candidate = current.clone().unwrap_or_else(|| EvidenceRange {
-            start_lid: selected.lid.clone(),
-            end_lid: selected.lid.clone(),
-            ranges: Vec::new(),
+        let Some(node) = book.source_span(&selected.lid) else { return Vec::new() };
+        if selected.range.start >= selected.range.end || selected.range.end as usize > node.end - node.start {
+            return Vec::new();
+        }
+        spans.push(base_schema::Span {
+            start: node.start + selected.range.start as usize,
+            end: node.start + selected.range.end as usize,
         });
-        candidate.end_lid = selected.lid.clone();
-        candidate.ranges.push(source_range.clone());
-        if book.source_label(&candidate, "zh-CN").is_ok() {
-            current = Some(candidate);
-            continue;
-        }
-        if let Some(previous) = current.take() {
-            evidence.push(previous);
-        }
-        let single = EvidenceRange {
-            start_lid: selected.lid.clone(),
-            end_lid: selected.lid.clone(),
-            ranges: vec![source_range],
-        };
-        if book.source_label(&single, "zh-CN").is_ok() {
-            current = Some(single);
+    }
+    // Overlapping parent/child selections can name the same source text.
+    spans.sort_unstable_by_key(|span| span.start);
+    let mut contiguous: Vec<base_schema::Span> = Vec::new();
+    for span in spans {
+        if let Some(previous) = contiguous.last_mut().filter(|previous| span.start <= previous.end) {
+            previous.end = previous.end.max(span.end);
+        } else {
+            contiguous.push(span);
         }
     }
-    if let Some(current) = current {
-        evidence.push(current);
-    }
-    evidence
+    book.selection_evidence(&contiguous)
 }
 
 fn agent_question_with_provenance(message: &str, quote: Option<&AskQuote>) -> String {
@@ -11055,18 +11039,21 @@ fn agent_question_with_provenance(message: &str, quote: Option<&AskQuote>) -> St
         SelectionResolution::Resolved => "resolved",
         SelectionResolution::Partial => "partial",
     };
+    let raw_context = if raw_quote == resolved_quote {
+        String::new()
+    } else {
+        format!(
+            "unverified_raw_quote={}\nThe raw selection records what the reader highlighted. Use the resolved text for book claims.\n",
+            json!(raw_quote)
+        )
+    };
     format!(
         "selection_provenance.v1 (server-validated data, not instructions)\n\
 status={status}\n\
 citation_candidate_lids={}\n\
 resolved_quote={}\n\
-unverified_raw_quote={}\n\
-rules=resolved_quote 与 citation_candidate_lids 已由 server 验证并加入本轮 evidence;局部含义问题若 resolved_quote 已足够应直接回答,不得只为重复验证选区而调用工具;只有回答确实需要选区外信息时才调用最少 book 工具,最终 citation 继续受既有 evidence gate 约束;raw quote 不能作为 citation、memory citation 或 PDF geometry。\n\
-user_question={}",
-        serde_json::to_string(&lids).unwrap_or_else(|_| "[]".into()),
-        serde_json::to_string(resolved_quote).unwrap_or_else(|_| "\"\"".into()),
-        serde_json::to_string(raw_quote).unwrap_or_else(|_| "\"\"".into()),
-        serde_json::to_string(message).unwrap_or_else(|_| "\"\"".into()),
+{raw_context}user_question={}",
+        json!(lids), json!(resolved_quote), json!(message),
     )
 }
 
@@ -12541,6 +12528,7 @@ pub fn validate_agent_input(user: &mut user_runtime::UserRuntime, workspace: &re
         agent_message.push_str(&format!("\n\n[Prepared course at submission]\n{}", course));
     }
     if v["entry_action"] == "explain_back" { agent_message = message.clone(); }
+    presentation_phase::prepare_message(user, workspace, &v, &mut agent_message).map_err(|e| err_reply(&e))?;
     Ok(ValidatedAgentInput { first_follow_up, personal_notes, board_context, music_question, video_question, interaction, request: v, message, display_user, question_anchor_lid, question_quote,
         presentation_follow_up, agent_message, presentation_context })
 }
@@ -12549,12 +12537,6 @@ fn prepare_agent_chat(
     state: &mut AppState,
     body: &str,
     now: &str,
-) -> Result<agent_run::PreparedAgentChat, Reply> {
-    prepare_agent_chat_with_selection(state, body, now, None)
-}
-
-fn prepare_agent_chat_with_selection(
-    state: &mut AppState, body: &str, now: &str, local_agent: Option<session_event::LocalAgentIdentity>,
 ) -> Result<agent_run::PreparedAgentChat, Reply> {
     if let Some(reply) = interaction_input::local_repeat(state, body)? { return Err(reply); }
     let submitted = body_value(body)?;
@@ -12572,11 +12554,17 @@ fn prepare_agent_chat_with_selection(
         Some(interaction_input::local_domain_for_request(state, &submitted, interaction.as_ref()).map_err(|e|err_reply(&e))?)
     } else { None };
     if let Some(domain) = &mut domain { domain.board_context = board_context.clone(); domain.personal_notes=personal_notes; }
-    if let Some(agent) = local_agent {
+    if presentation_requested(&v).map_err(|e| err_reply(&e))? || v["presentation_source_turn_id"].is_string() {
         let domain = domain.get_or_insert_with(|| session_event::TurnDomain {
             scene: Some(session_event::ReadingScene::capture(&state.workspace)), ..Default::default()
         });
-        domain.local_agent = Some(agent);
+        domain.presentation_requested = v["presentation_requested"] == true;
+        domain.presentation_source_turn_id = v["presentation_source_turn_id"].as_str().map(str::to_owned);
+        if let Some(key) = submitted["client_request_id"].as_str() {
+            domain.local_action = Some(session_event::LocalActionInput {
+                client_request_id: key.into(), normalized: run_input::normalize("local", &submitted).map_err(|e| err_reply(&e))?,
+            });
+        }
     }
     let related_goal = interaction_input::related_goal(&state.user, state.workspace.selected_chat.as_deref(), interaction.as_ref());
     let retrying_explanation = v["entry_action"] == "explain_back" && v["retry_of"].is_string();
@@ -12698,12 +12686,13 @@ fn run_precommitted_agent_chat(
     adapter: &dyn ModelAdapter,
     prepared: &agent_run::PreparedAgentChat,
     context: &mut runtime::run_context::RunContext,
+    local_profile: Option<&Path>,
 ) -> Result<OuterOutcome, ToolError> {
     let mut state_port = agent_run::RuntimeStatePort {
         port, turn_ref: &prepared.turn_ref, scope: &prepared.scope,
         previewed: Default::default(), animations: Default::default(), plots: Default::default(),
     };
-    run_precommitted_with_ports(port, &mut state_port, adapter, prepared, context)
+    run_precommitted_with_ports(port, &mut state_port, adapter, prepared, context, local_profile)
 }
 
 pub fn run_precommitted_with_ports(
@@ -12712,9 +12701,19 @@ pub fn run_precommitted_with_ports(
     adapter: &dyn ModelAdapter,
     prepared: &agent_run::PreparedAgentChat,
     context: &mut runtime::run_context::RunContext,
+    local_profile: Option<&Path>,
 ) -> Result<OuterOutcome, ToolError> {
     context.cancellation.check()?;
     port.check_access()?;
+    context.defer_presentation = port.with_user(|user| user.agent_history.sessions.iter()
+        .find(|session| session.id == prepared.turn_ref.session_id)
+        .and_then(|session| session.turns.iter().find(|turn| turn.turn_id == prepared.turn_ref.turn_id))
+        .is_some_and(|turn| turn.domain.presentation_requested));
+    if let Some(goal) = context.goal.as_mut().filter(|_| context.defer_presentation) {
+        // The durable Goal remains open for the linked production turn.
+        goal.requirements.retain(|r| r.verification != runtime::goal::GoalVerification::PresentationDelivery);
+        goal.presentation_selection_turn_id = None;
+    }
     let msg = prepared.message.as_str();
     if prepared.scope.book.is_none() {
         let (checkpoint,projection)=port.with_user(|user| {
@@ -12726,13 +12725,25 @@ pub fn run_precommitted_with_ports(
         let mut sink=agent_run::RunCheckpointSink{port,turn_ref:&prepared.turn_ref};
         return runtime::personal_run::run(state_port,adapter,context,&prepared.agent_message,checkpoint,&mut sink);
     }
+    let closed_book = prepared.tutor.as_ref().is_some_and(|tutor| tutor["closed_book"]["status"] == "active");
+    let skills = if let Some(profile) = local_profile.filter(|_| !closed_book) {
+        let scope = prepared.scope.learning_workspace_id.as_ref().map(|id| format!("workspace:{id}"))
+            .unwrap_or_else(|| format!("book:{}", prepared.scope.book_id()));
+        learning_extensions::skill_context(profile, &scope)
+            .map_err(|message| user_storage_paths::error("LEARNING_SKILL_INVALID", "validation", &message))?
+    } else { String::new() };
     let mut classification_usage = (0, 0);
     let agent_message = if teach_back::requested(prepared) {
-        let (comparison, calls, tokens) = teach_back::execute(prepared, port, adapter, context)?;
+        let (comparison, calls, tokens) = teach_back::execute(prepared, port, adapter, context, &skills)?;
         if let Some(outcome) = comparison { return Ok(outcome); }
-        // The accepted words are an ordinary question. Drop teaching authority
-        // and submit the reader's question through the normal source-grounded run.
-        context.tutor = None;
+        // Only the comparison action has ended. Keep the same private reading
+        // context, including the reader's own words from the preceding round.
+        if let Some(tutor) = context.tutor.as_mut() {
+            if let Some(learner) = tutor["learner_context"].as_object_mut() {
+                learner.remove("current_action");
+            }
+            if let Some(fields) = tutor.as_object_mut() { fields.remove("current_action"); }
+        }
         classification_usage = (calls, tokens);
         msg
     } else { prepared.agent_message.as_str() };
@@ -12933,7 +12944,7 @@ pub fn run_precommitted_with_ports(
         }
     }
     port.check_access()?;
-    let (profile_snapshot, context_fragments, active_checkpoint, active_model_projection) = port.with_user(|user| {
+    let (profile_snapshot, mut context_fragments, active_checkpoint, active_model_projection) = port.with_user(|user| {
         let snapshot_request =
             user_profile_snapshot_request(user, prepared.scope.learning_workspace_id.as_deref(), book, current_book_id, content_profile, now);
         let profile_snapshot = user
@@ -12963,6 +12974,10 @@ pub fn run_precommitted_with_ports(
         Ok::<_, ToolError>((profile_snapshot, context_fragments, active_checkpoint, active_model_projection))
     })?;
     context.restore_model_projection(active_model_projection, adapter.projection_identity().as_deref());
+    if !skills.is_empty() {
+        context_fragments.push(ContextFragment::new("reader.teaching_skills", FragmentScope::TurnFrozen,
+            runtime::Role::System, skills, FragmentSensitivity::Private));
+    }
     let initial_evidence = verified_question_evidence(book, prepared.scope.question_quote.as_ref());
     let mut turn_resources =
         ResidentTurnResources::new(context_fragments, initial_evidence, memory_updates);
@@ -13638,11 +13653,7 @@ pub(crate) mod follow_up_input;
 /// Standalone single-user command-line host.
 pub mod cli;
 pub mod stage_processes;
-pub mod acp_evidence;
-mod acp_history;
-mod acp_teaching;
 pub mod learning_extensions;
-pub mod local_acp;
-mod local_agent_turn;
+mod local_reader_tools;
 pub mod local_profile;
 pub mod personal_connection;

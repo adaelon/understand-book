@@ -114,9 +114,6 @@ fn command(args: &[String]) -> Result<(String, Value), String> {
 }
 
 fn run() -> Result<(), String> {
-    if reader_service::acp_evidence::serve_stdio_if_requested() {
-        return Ok(());
-    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.last().map(String::as_str) == Some("--json") {
         args.pop();

@@ -207,6 +207,10 @@ pub struct LocalAgentIdentity {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TurnDomain {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub presentation_requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation_source_turn_id: Option<String>,
     /// Original client course parameters needed to retry a failed explanation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub course_retry_context: Option<Value>,

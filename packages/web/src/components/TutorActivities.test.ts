@@ -36,7 +36,7 @@ it('renders teaching Markdown, math and bound sources without exposing raw marke
     expect(wrapper.find('.katex').exists()).toBe(true);
     expect(wrapper.text()).not.toContain('[[source:');
     expect(wrapper.text()).toContain('来源不可用');
-    const source = wrapper.get('button[data-answer-source-index]');
+    const source = wrapper.get('button[data-answer-source-indices]');
     await source.trigger('click');
     expect(wrapper.emitted('source')?.[0]).toEqual(['ref1', source.element]);
   } finally { wrapper.unmount(); }
@@ -123,7 +123,7 @@ it('retains an answer-matching interactive question and formats its help', async
     await wrapper.get('[data-help-action="request_hint"]').trigger('click'); await flushPromises();
     expect(wrapper.get('.help h2').text()).toBe('提示');
     expect(wrapper.get('.help strong').text()).toBe('比较需求');
-    expect(wrapper.find('.help button[data-answer-source-index]').exists()).toBe(true);
+    expect(wrapper.find('.help button[data-answer-source-indices]').exists()).toBe(true);
   } finally { wrapper.unmount(); answer.remove(); }
 });
 

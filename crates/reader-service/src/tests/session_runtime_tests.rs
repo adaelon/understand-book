@@ -21,7 +21,7 @@ impl ModelAdapter for Hello {
     fn complete(&self, request: CompletionRequest) -> Result<ParsedResponse, AdapterError> {
         // The local host drains observation work after delivering the Resident
         // answer. Keep that structured call separate from sampled chat history.
-        assert!(request.system.starts_with("你整理 Understand Book 普通对话中已经发生的理解变化。"));
+        assert!(request.system.starts_with("You record learning observations from completed Understand Book exchanges."));
         let input: Value = serde_json::from_str(&request.user).unwrap();
         assert_eq!(input["trigger"], "after_turn");
         assert_eq!(input["teaching_context"]["status"], "observing");

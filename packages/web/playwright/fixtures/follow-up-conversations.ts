@@ -49,14 +49,13 @@ export async function openFollowUpBook(page:Page, width:number, height:number, h
     {id:'control',title:'对照组',origin:origin('root',rootText,'对照组',questions.control),turns:[turn('control-answer',questions.control,groupText)]},
     {id:'hours',title:'课时安排',origin:origin('control',groupText,'课时安排',questions.hours),turns:[turn('hours-answer',questions.hours,'这取决于实验实际的课程记录。')]},
   ];
-  if (historyCase) Object.assign(chats[0].turns[0], {question_quote:{
+  if (historyCase) Object.assign(chats[0].turns[0], {domain:{local_agent:{id:'opencode',name:'OpenCode'},effects:[]},question_quote:{
     label:'正文',quote:'学生',status:'resolved',evidence_ranges:[{
       start_lid:'1.1',end_lid:'1.1',ranges:[{lid:'1.1',range:{start:2,end:4}}]
     }]
   }});
   if (historyCase === 'failed-agent') Object.assign(chats[0].turns[0], {status:'failed',outcome:null,
-    error:{error_code:'LOCAL_AGENT_UNAVAILABLE',category:'validation',message:'hidden transport diagnostics'},
-    domain:{local_agent:{id:'opencode',name:'OpenCode'},effects:[]}});
+    error:{error_code:'LOCAL_AGENT_UNAVAILABLE',category:'validation',message:'hidden transport diagnostics'}});
   let selected='root';
   const selections:string[]=[], runs:Record<string,unknown>[]=[], starts:FollowUpStart[]=[];
   const history=()=>({active_session_id:selected,
@@ -92,7 +91,6 @@ export async function openFollowUpBook(page:Page, width:number, height:number, h
     const body=route.request().postDataJSON(); runs.push(body);
     const c=chats.find(chat=>chat.id===selected)!;
     const t=turn('sent-'+runs.length,body.display_user??body.message,firstAnswer,c.turns.length+1);
-    if (body.local_agent_id) Object.assign(t, {domain:{local_agent:{id:body.local_agent_id,name:'OpenCode'},effects:[]}});
     c.turns.push(t);return route.fulfill({json:{book_id:scenario.book_id,session_id:c.id,turn_id:t.turn_id}});
   });
   await page.route('**/api/agent/runs/**',route=>{

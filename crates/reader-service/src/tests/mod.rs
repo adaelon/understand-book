@@ -36,6 +36,7 @@
         ProfileScope, Sensitivity,
     };
     use reader::DEFAULT_RADIUS;
+    use read_tools::{SourceSelectedRange, SourceTextRange};
     use runtime::{RawCitation, ToolCall};
     use std::cell::RefCell;
     use std::collections::VecDeque;
@@ -647,6 +648,7 @@
     /// 脚本化外层 chat 替身(S10f):按序吐 AssistantTurn,driv 外层 loop 脱真 LLM 可测(守 A2)。
     /// `complete` 不走(内层 book.query 在 agent 测里不触发)。
     pub struct ChatStubAdapter {
+        observed: Option<Arc<Mutex<Vec<Vec<Message>>>>>,
         turns: RefCell<VecDeque<AssistantTurn>>,
     }
     pub struct ChatRecordingAdapter {
@@ -666,9 +668,15 @@
         pub output: RefCell<Option<serde_json::Value>>,
     }
     impl ChatStubAdapter {
+        pub(crate) fn recording(mut self, seen: Arc<Mutex<Vec<Vec<Message>>>>) -> Self {
+            self.observed = Some(seen);
+            self
+        }
+
         pub fn scripted(turns: Vec<AssistantTurn>) -> Self {
             ChatStubAdapter {
                 turns: RefCell::new(turns.into()),
+                observed: None,
             }
         }
     }
@@ -681,7 +689,8 @@
             if let Some(review)=tutor_loop_tests::fixture_delivery_review(&request) { return Ok(review); }
             unimplemented!("agent 测不走内层 complete")
         }
-        fn chat(&self, _: &AgentRequestPlan) -> Result<AssistantTurn, AdapterError> {
+        fn chat(&self, plan: &AgentRequestPlan) -> Result<AssistantTurn, AdapterError> {
+            if let Some(seen) = &self.observed { seen.lock().unwrap().push(plan.ordered_messages()); }
             self.turns
                 .borrow_mut()
                 .pop_front()
@@ -7676,16 +7685,53 @@ unchanged after training concludes";
         let requests = seen.lock().unwrap();
         assert_eq!(requests.len(), 1);
         let prompt = serde_json::to_string(&requests[0]).unwrap();
-        assert!(prompt.contains("reader_profile_snapshot.v1"));
+        assert!(prompt.contains("agent.reader_note") && !prompt.contains("reader_profile_snapshot.v1"));
         assert!(prompt.contains("PRIVATE_PROFILE_SENTINEL"));
         drop(requests);
 
         let persisted_messages = serde_json::to_string(&s.workspace.messages).unwrap();
         let persisted_history = serde_json::to_string(&s.user.agent_history).unwrap();
-        assert!(!persisted_messages.contains("reader_profile_snapshot.v1"));
+        assert!(!persisted_messages.contains("agent.reader_note"));
         assert!(!persisted_messages.contains("PRIVATE_PROFILE_SENTINEL"));
-        assert!(!persisted_history.contains("reader_profile_snapshot.v1"));
+        assert!(!persisted_history.contains("agent.reader_note"));
         assert!(!persisted_history.contains("PRIVATE_PROFILE_SENTINEL"));
+    }
+
+    #[test]
+    fn learning_extensions_enabled_skill_reaches_only_its_next_resident_requests() {
+        let (root, state) = tutor_continuation_tests::fixture(false);
+        let active = learning_extensions::skill_workspace(root.path(), &learning_extensions::scope(&state.workspace));
+        let dir = active.join(".agents/skills/example");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\nname: example\ndescription: Use an example\n---\nRead [example](./lesson.md)").unwrap();
+        std::fs::write(dir.join("lesson.md"), "SCOPED_EXAMPLE_MATERIAL").unwrap();
+        let state = Arc::new(Mutex::new(state));
+        let mut coordinator = agent_run::RunCoordinator::new(state.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            crate::observability::ObservabilityRuntime::disabled(None));
+        coordinator.local_profile = Some(root.path().into());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let adapter = ChatRecordingAdapter { seen_messages: seen.clone() };
+        let ask = |message: &str| {
+            let reply = coordinator.run(&json!({"message":message}).to_string(), "1001", &adapter, || {}, || {});
+            assert_eq!(reply.status, 200, "{message}: {}", reply.body);
+            serde_json::to_string(&seen.lock().unwrap().last().unwrap()).unwrap()
+        };
+        assert!(ask("first question").contains("SCOPED_EXAMPLE_MATERIAL"));
+        learning_extensions::dispatch(&mut state.lock().unwrap(), root.path(), "skill_enable",
+            &json!({"name":"example","enabled":false}), "1002").unwrap();
+        assert!(!ask("second question").contains("SCOPED_EXAMPLE_MATERIAL"));
+        learning_extensions::dispatch(&mut state.lock().unwrap(), root.path(), "skill_enable",
+            &json!({"name":"example","enabled":true}), "1003").unwrap();
+        {
+            let mut state = state.lock().unwrap();
+            let mut session = new_agent_session(&state.workspace.book.base.book_id, "1004", 0);
+            session.learning_workspace_id = Some("other".into());
+            state.workspace.learning_workspace_id = session.learning_workspace_id.clone();
+            state.workspace.select_chat(session.id.clone(), session.messages.clone());
+            let user = &mut state.user;
+            user.session_store.as_mut().unwrap().create(&mut user.agent_history, session).unwrap();
+        }
+        assert!(!ask("workspace question").contains("SCOPED_EXAMPLE_MATERIAL"));
     }
 
     #[test]
@@ -7810,12 +7856,12 @@ unchanged after training concludes";
         assert_eq!(*structured_calls.lock().unwrap(), 1);
         let requests = seen.lock().unwrap();
         let first_prompt = serde_json::to_string(&requests[0]).unwrap();
-        assert!(first_prompt.contains("reader_profile_snapshot.v1"));
+        assert!(first_prompt.contains("agent.reader_note") && !first_prompt.contains("reader_profile_snapshot.v1"));
         assert!(first_prompt.contains("memory_operation_result.v1"));
         assert!(first_prompt.contains("M1_PROFILE_SENTINEL"));
         drop(requests);
         let durable = serde_json::to_string(&(&s.workspace.messages, &s.user.agent_history)).unwrap();
-        assert!(!durable.contains("reader_profile_snapshot.v1"));
+        assert!(!durable.contains("agent.reader_note"));
         assert!(!durable.contains("memory_operation_result.v1"));
         assert!(!durable.contains("M1_PROFILE_SENTINEL"));
 
@@ -7825,7 +7871,7 @@ unchanged after training concludes";
         assert_eq!(*structured_calls.lock().unwrap(), 1);
         let requests = seen.lock().unwrap();
         let second_prompt = serde_json::to_string(&requests[1]).unwrap();
-        assert!(second_prompt.contains("reader_profile_snapshot.v1"));
+        assert!(second_prompt.contains("agent.reader_note") && !second_prompt.contains("reader_profile_snapshot.v1"));
         assert!(second_prompt.contains("M1_PROFILE_SENTINEL"));
         assert!(!second_prompt.contains("memory_operation_result.v1"));
     }
@@ -10426,10 +10472,8 @@ Version 1.2 and bare 1.1 stay unchanged.
         assert!(prompt.contains("citation_candidate_lids=[\"1\",\"1.1\"]"));
         assert!(prompt.contains("resolved_quote=\"XX\""));
         assert!(prompt.contains("unverified_raw_quote=\"RAW_DO_NOT_CITE\""));
-        assert!(prompt.contains("已由 server 验证并加入本轮 evidence"));
-        assert!(prompt.contains("应直接回答"));
-        assert!(!prompt.contains("仍须调用 book 工具"));
-        assert!(prompt.contains("raw quote 不能作为 citation"));
+        assert!(prompt.contains("Use the resolved text for book claims."));
+        assert!(prompt.contains("user_question=\"解释这段\""));
 
         let internal_quote = s.user.agent_history.sessions[0].turns[0]
             .question_quote
@@ -10476,6 +10520,10 @@ Version 1.2 and bare 1.1 stay unchanged.
             }"#,
         );
         assert_eq!(reply.status, 200, "{}", reply.body);
+        let prompt = recovered.workspace.messages[1].content.as_deref().unwrap();
+        assert_eq!(prompt.matches("\"X\"").count(), 1);
+        assert!(prompt.contains("resolved_quote=\"X\""));
+        assert!(!prompt.contains("unverified_raw_quote="));
         assert_eq!(
             recovered.user.agent_history.sessions[0].turns[0]
                 .question_quote
@@ -10899,6 +10947,37 @@ Version 1.2 and bare 1.1 stay unchanged.
         assert_eq!(evidence[0].ranges[0].range.start, 0);
         assert_eq!(evidence[1].ranges[0].range.start, 2);
         assert!(verified_question_evidence(&state.workspace.book, None).is_empty());
+    }
+
+    #[test]
+    fn source_presentation_verified_chapter_selection_resolves_only_selected_text() {
+        let source = "abcde\n\nfghij\n\nklmno";
+        let mut base = multi_leaf_base("chapter-selection", 3);
+        for (node, (start, end)) in base.lid_nodes.iter_mut().zip([(0, 19), (0, 5), (7, 12), (14, 19)]) {
+            node.span = Span { start, end };
+        }
+        let book = Book::new(base, source);
+        let selected = |ranges: Vec<SelectedRange>, text: &str| {
+            let request = json!({"question_quote":{"lid":"1", "quote":text, "raw_quote":text,
+                "resolved_quote":text, "status":"resolved", "ranges":ranges}});
+            let quote = parse_question_quote(&request, &book).unwrap_or_else(|r| panic!("{}", r.body));
+            verified_question_evidence(&book, quote.as_ref())
+        };
+        let excerpt = |range: &EvidenceRange| book.resolve_source(range, "zh-CN", None).unwrap().highlighted_quote;
+
+        let whole = selected(vec![selected_range("1", 0, 19)], source);
+        assert_eq!(whole.len(), 1);
+        assert_eq!((&*whole[0].start_lid, &*whole[0].end_lid), ("1.1", "1.3"));
+        assert_eq!(excerpt(&whole[0]), source);
+
+        let middle = selected(vec![selected_range("1", 3, 10)], "de\n\nfgh");
+        assert_eq!(middle.len(), 1);
+        assert_eq!(excerpt(&middle[0]), "de\n\nfgh");
+        assert_eq!((&*middle[0].ranges[0].lid, middle[0].ranges[0].range.start), ("1.1", 3));
+        assert_eq!((&*middle[0].ranges[1].lid, middle[0].ranges[1].range.end), ("1.2", 3));
+
+        let separate = selected(vec![selected_range("1", 3, 5), selected_range("1", 8, 10)], "degh");
+        assert_eq!(separate.iter().map(excerpt).collect::<Vec<_>>(), ["de", "gh"]);
     }
 
     #[test]

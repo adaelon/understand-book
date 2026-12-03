@@ -43,7 +43,7 @@ const commonScripts = new Set([
   'sync-extractor-contracts.ts', 'test_langsmith_read.py', 'validate-agent-streaming.mjs',
   'validate-presentation-preview.mjs', 'validate-presentation-preview-stop.py',
   'verify-dsh-prebuild-release.mjs', 'verify-exam-document-conversion.ts',
-  'verify-linked-methods.mjs', 'verify-local-agent-acp.py', 'verify-personal-connection.py', 'verify-observability-release.mjs',
+  'verify-linked-methods.mjs', 'verify-personal-connection.py', 'verify-observability-release.mjs',
   'verify-presentation-method-library.mjs', 'verify-presentation-scenes.mjs',
   'verify-spatial-method.mjs', 'workspace-semantic-search.ts',
 ]);

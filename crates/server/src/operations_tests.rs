@@ -56,6 +56,11 @@ fn outcomes_are_idempotent_repairable_and_only_admin_probes_are_excluded() {
     rejection(&db,"reader",&json!({"client_request_id":"ops-probe-example"}),&err,104).unwrap();
     assert_eq!(db.query_row("SELECT count(*) FROM operational_outcomes",[],|r|r.get::<_,i64>(0)).unwrap(),3);
     assert_eq!(db.query_row("SELECT outcome FROM operational_outcomes WHERE request_id='new'",[],|r|r.get::<_,String>(0)).unwrap(),"account_blocked");
+    db.busy_timeout(std::time::Duration::from_millis(47)).unwrap();
+    let storage_error = crate::user_storage_paths::error("ADMISSION_STORAGE_FAILED", "unavailable", "storage");
+    rejection(&db, "reader", &json!({"client_request_id":"storage"}), &storage_error, 105).unwrap();
+    assert_eq!(db.query_row("SELECT error_code FROM operational_outcomes WHERE request_id='storage'", [], |r| r.get::<_,String>(0)).unwrap(), storage_error.error_code);
+    assert_eq!(db.pragma_query_value(None, "busy_timeout", |r| r.get::<_,u64>(0)).unwrap(), 47);
 }
 
 #[test]

@@ -48,8 +48,7 @@ fn read_skill(dir: &Path) -> Result<(Metadata, String)> {
 }
 
 pub(super) fn workspace(root: &Path, scope: &str) -> PathBuf {
-    // Some ACP adapters interpret cwd as a URL. Percent escapes in Windows paths
-    // would turn a saved scope separator back into an invalid filename.
+    // Keep existing on-disk scope names stable across Reader upgrades.
     let mut key = String::from("scope-");
     for byte in scope.bytes() {
         if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' {
@@ -85,17 +84,43 @@ fn entries(workspace: &Path, enabled: bool) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+// Skill authors reference bundled material through Markdown links and inline paths.
+fn append_resources(instructions: &mut String, root: &Path, body: &str) -> Result<()> {
+    let links = body.split("](").skip(1).filter_map(|tail| tail.split_once(')').map(|(link, _)| link));
+    let inline = body.split('`').skip(1).step_by(2);
+    let mut included = std::collections::BTreeSet::new();
+    let bare_paths = body.split_whitespace().filter(|word| word.contains('/') || word.contains('.'));
+    for token in links.chain(inline).chain(bare_paths) {
+        let name = token.trim_matches(|c: char| matches!(c, '<' | '>' | ',' | ';' | ':' | '"' | '\''));
+        let name = name.trim_end_matches('.');
+        let name = name.split('#').next().unwrap_or_default();
+        let relative = Path::new(name);
+        if name.is_empty() || !relative.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            || !included.insert(relative) { continue; }
+        let path = root.join(relative);
+        if path.is_file() {
+            match fs::read_to_string(&path) {
+                Ok(text) if !text.contains('\0') => instructions.push_str(&format!("\n\n{name}\n{text}")),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {}
+                Err(error) => return Err(format!("{name}: {error}")),
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn context(workspace: &Path) -> Result<String> {
     let mut instructions = String::new();
     for path in entries(workspace, true)? {
         let (meta, body) = read_skill(&path)?;
         instructions.push_str(&format!(
-            "\n\nTeaching skill selected by the reader: {}\n{}\nResources: {}\n{}",
+            "\n\nTeaching skill selected by the reader: {}\n{}\n{}",
             meta.name,
             meta.description,
-            path.display(),
             body
         ));
+        append_resources(&mut instructions, &path, &body)?;
     }
     Ok(instructions)
 }

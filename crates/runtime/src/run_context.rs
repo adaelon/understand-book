@@ -392,6 +392,7 @@ pub struct RunContext {
     /// choices omitted from the latest draft but explicitly retained later.
     pub(crate) accepted_teaching_moves: std::collections::BTreeMap<String, serde_json::Value>,
     pub goal: Option<crate::goal::ResidentGoal>,
+    pub defer_presentation: bool,
     /// Original direction accepted with the run; it remains the task's provenance.
     pub workspace_goal: Option<crate::workspace_goal::WorkspaceGoalContext>,
     /// A revision explicitly accepted by the host during this run.
@@ -528,6 +529,7 @@ impl RunContext {
             board_selected_candidate_id: None,
             accepted_teaching_moves: Default::default(),
             goal: None,
+            defer_presentation: false,
             workspace_goal: None,
             accepted_workspace_goal: None,
             current_user_message: None,

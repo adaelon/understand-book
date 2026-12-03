@@ -32,6 +32,7 @@ fn tutor_source_api_restores_each_book_inside_and_outside_learning_workspaces() 
 #[derive(Clone)]
 struct GoalProbe {
     calls: Arc<AtomicUsize>,
+    first_update_call: Arc<std::sync::OnceLock<usize>>,
     requests: Arc<Mutex<Vec<String>>>,
     update: Option<Value>,
 }
@@ -47,8 +48,17 @@ impl ModelAdapter for GoalProbe {
         let count = self.calls.fetch_add(1, Ordering::SeqCst);
         self.requests.lock().unwrap().push(request.ordered_messages().iter()
             .filter_map(|message|message.content.as_deref()).collect::<Vec<_>>().join("\n"));
-        if count == 0 {
+        let after_discovery = request.input.iter().rev().find(|message| !message.tool_calls.is_empty())
+            .is_some_and(|message| message.tool_calls.iter().any(|call| call.id == "find-workspace-goal"));
+        if count == 0 || after_discovery {
             if let Some(update) = &self.update {
+                if !request.tools.iter().any(|tool| tool.name == "workspace.goal.update") {
+                    return Ok(AssistantTurn { provider_continuation:None, text:None,
+                        tool_calls:vec![runtime::ToolCall {id:"find-workspace-goal".into(),name:"tool.search".into(),
+                            arguments:json!({"task":"workspace.goal.update change the workspace direction","required_capabilities":["goal_management"],
+                                "scope":"document","operation":"explain","effect_mode":"read_only","max_results":2}).to_string()}],usage_total_tokens:Some(1) });
+                }
+                self.first_update_call.get_or_init(|| count + 1);
                 return Ok(AssistantTurn { provider_continuation:None, text:None,
                     tool_calls:vec![runtime::ToolCall {id:"goal-change".into(),name:"workspace.goal.update".into(),arguments:update.to_string()}],usage_total_tokens:Some(1) });
             }
@@ -83,7 +93,7 @@ fn w4_goal_replays_chain_rule_exam_temporary_question_and_explicit_redirection()
     ] {
         let f = Fixture::new();
         let (id, scene) = learning_scene(&f,goal,constraints.clone());
-        let probe = GoalProbe {calls:Default::default(),requests:Default::default(),
+        let probe = GoalProbe {calls:Default::default(),first_update_call:Default::default(),requests:Default::default(),
             update:(revision == 2).then(||json!({"basis_quote":message,"expected_revision":1,
                 "goal":{"text":"机器学习期末考试冲刺","constraints":["考试只剩三天"]}}))};
         let provider = probe.clone();
@@ -191,7 +201,7 @@ fn w4_goal_commit_failure_stops_planning_and_next_turn_uses_committed_revision()
     let old = f.ok(&f.a,"POST",&path,json!({"operation_id":"initial-stage","expected_revision":0,"action":{"kind":"start","user_intent":"补链式法则","explicit_constraints":[],"material_scope":[{"source_id":f.x.book_id,"scope_refs":[],"role":"primary"}],"default_teaching_intent":null}}));
     let old_stage = old["control"]["current_tutor_session_id"].as_str().unwrap().to_owned();
     let message = "把工作区目标改为机器学习期末考试冲刺，考试只剩三天。";
-    let probe = GoalProbe {calls:Default::default(),requests:Default::default(),update:Some(json!({"basis_quote":message,"expected_revision":1,
+    let probe = GoalProbe {calls:Default::default(),first_update_call:Default::default(),requests:Default::default(),update:Some(json!({"basis_quote":message,"expected_revision":1,
         "goal":{"text":"机器学习期末考试冲刺","constraints":["考试只剩三天"]}}))};
     let adapter = probe.clone();
     f.access.runs.configure_fake(move ||Box::new(adapter.clone()));
@@ -204,7 +214,8 @@ fn w4_goal_commit_failure_stops_planning_and_next_turn_uses_committed_revision()
     let db = rusqlite::Connection::open(learning_path).unwrap();
     db.execute_batch("CREATE TRIGGER fail_goal_receipt BEFORE INSERT ON tutor_events WHEN json_extract(NEW.request,'$.action.kind')='sync_workspace_goal' AND json_extract(NEW.request,'$.action.revision')=2 BEGIN SELECT RAISE(ABORT,'fixture goal receipt failure'); END;").unwrap();
     assert!(f.access.runs.run_one(&f.access).unwrap());
-    assert_eq!(probe.calls.load(Ordering::SeqCst),1,"no model may plan again after the partial commit");
+    assert_eq!(probe.calls.load(Ordering::SeqCst),*probe.first_update_call.get().expect("the model requested the update"),
+        "no model may plan again after the partial commit");
     let result = f.access.runs.status(&context(&f,&f.a),admitted["turn_id"].as_str().unwrap()).unwrap();
     assert_eq!(result["turn"]["status"],"failed","{result}");
     assert_eq!(result["turn"]["error"]["error_code"],"WORKSPACE_GOAL_COMMIT_INCOMPLETE");

@@ -7,7 +7,7 @@ import { createApp, h } from 'vue';
 import ModelProviderSettings from '/src/components/ModelProviderSettings.vue';
 import '/src/style.css';
 const scenario = new URLSearchParams(location.search).get('scenario');
-let settings = scenario === 'empty' ? null : {
+let settings = scenario === 'empty' || scenario === 'magpie' ? null : {
   revision: 1,
   services: [
     {id:'reading-service',name:'阅读与教学服务',base_url:'https://model.example/v1',auth:'bearer',api_key_configured:true,headers:{},deployment:{kind:'direct'}},
@@ -24,6 +24,10 @@ const calls = {saves:[],tests:[],testInputs:[]};
 window.__MODEL_SETTINGS_PREVIEW__ = calls;
 const status = () => ({configured:!!settings,source:settings?'settings':'unconfigured',settings});
 const client = {
+  ...(scenario === 'magpie' ? { probeMagpie: async () => ({ status:'ready', models:[
+    {id:'codex/gpt-6.2-sol',native_tools:true,images:true},
+    {id:'metered/account-with-a-long-name/visual-model',native_tools:true,images:false},
+  ] }) } : {}),
   load:async()=>status(),
   save:async input=>{
     calls.saves.push(input);

@@ -3,6 +3,7 @@ import { computed, onMounted, ref, useId, watch } from 'vue';
 import { Check, ChevronRight, Cloud, Cpu, KeyRound, List, Plus, Save, Settings2, Trash2 } from '@lucide/vue';
 import { hasModelDirectory, providerForAddress, providerPresets, type ProviderPreset } from '../model-provider-presets';
 import { t as uiText } from '../i18n';
+import MagpieSetup from './MagpieSetup.vue';
 import {
   emptyModelSettings, modelIsBound, modelSettingsDraft, modelSettingsInput,
   type ModelApiProtocol, type ModelDefinitionSettings, type ModelDeployment, type ModelSettingsClient, type ModelSettingsStatus,
@@ -17,6 +18,7 @@ const settings = ref(emptyModelSettings());
 const status = ref<ModelSettingsStatus | null>(null);
 const loading = ref(true);
 const saving = ref(false);
+const gatewaySaving = ref(false);
 const testing = ref(false);
 const error = ref('');
 const testResult = ref('');
@@ -42,7 +44,7 @@ const catalogProtocol = computed(() => selectedModel.value?.api_protocol === 'le
   : selectedModel.value?.api_protocol);
 const canListModels = computed(() => props.client.listModels && catalogProtocol.value && selectedService.value?.deployment?.kind === 'direct'
   && ['none','bearer','api_key'].includes(selectedService.value.auth) && hasModelDirectory(catalogProtocol.value));
-const busy = computed(() => saving.value || testing.value);
+const busy = computed(() => saving.value || testing.value || gatewaySaving.value);
 const changed = computed(() => JSON.stringify(modelSettingsInput(settings.value)) !== savedInput.value);
 const sourceLabel = computed(() => {
   if (loading.value) return uiText('正在读取...');
@@ -66,7 +68,7 @@ watch(busy, value => emit('busy', value));
 watch(selectedServiceId, () => {
   selectedModelId.value = preferredServiceModel.value;
   headersText.value = Object.entries(selectedService.value?.headers ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n');
-});
+}, { flush: 'sync' });
 watch(settings, () => { testResult.value = ''; }, { deep: true });
 watch(() => [selectedServiceId.value, selectedService.value?.base_url, selectedService.value?.api_key, selectedService.value?.clear_api_key,
   selectedService.value?.auth, selectedService.value?.deployment?.kind, headersText.value, selectedModel.value?.api_protocol], () => {
@@ -83,6 +85,12 @@ function accept(result: ModelSettingsStatus) {
   headersText.value = Object.entries(selectedService.value?.headers ?? {}).map(([name, value]) => `${name}: ${value}`).join('\n');
   savedInput.value = JSON.stringify(modelSettingsInput(settings.value));
 }
+function gatewaySaved(result: ModelSettingsStatus) {
+  const agent = result.settings?.models.find(model => model.id === (result.settings?.bindings.agent || result.settings?.bindings.default_model));
+  if (agent) { selectedServiceId.value = agent.service_id; selectedModelId.value = agent.id; }
+  accept(result);
+  emit('saved', result);
+}
 
 async function load() {
   loading.value = true;
@@ -96,7 +104,7 @@ onMounted(load);
 function id(prefix: string) { return `${prefix}-${crypto.randomUUID()}`; }
 function addService(preset: ProviderPreset) {
   const serviceId = id('service');
-  settings.value.services.push({ id: serviceId, name: preset.id === 'custom' ? uiText('自定义服务') : preset.name, base_url: preset.address, auth: preset.auth, api_key: '', headers: {}, deployment: { kind: 'direct' } });
+  settings.value.services.push({ id: serviceId, name: preset.id === 'custom' ? uiText('自定义服务') : preset.name, base_url: preset.address, auth: preset.auth, api_key: preset.id === 'magpie' ? 'magpie' : '', headers: {}, deployment: { kind: 'direct' } });
   selectedServiceId.value = serviceId;
   choosingProvider.value = false;
   error.value = '';
@@ -242,10 +250,13 @@ async function test() {
     </header>
     <p v-if="loading" role="status">{{ uiText('正在读取...') }}</p>
     <template v-else-if="status">
+      <MagpieSetup v-if="client.probeMagpie" in-model-settings :client="client" :current-status="status" :preferred-service-id="selectedServiceId" :preferred-model-id="selectedModelId"
+        :disabled="changed || busy" @busy="gatewaySaving = $event" @saved="gatewaySaved" />
+      <p v-if="client.probeMagpie && changed" class="model-hint">{{ uiText('保存当前编辑后即可启用网关路线。') }}</p>
       <div v-if="!settings.services.length || choosingProvider" class="provider-picker">
         <div class="model-section-heading"><h5>{{ uiText('选择服务商') }}</h5><button v-if="settings.services.length" type="button" @click="choosingProvider = false">{{ uiText('取消') }}</button></div>
         <div class="provider-grid">
-          <button v-for="provider in providerPresets" :key="provider.id" type="button" class="provider-choice" :data-testid="'new-provider-' + provider.id" @click="addService(provider)">
+          <button v-for="provider in providerPresets.filter(item => item.id !== 'magpie' || client.probeMagpie)" :key="provider.id" type="button" class="provider-choice" :data-testid="'new-provider-' + provider.id" :disabled="busy" @click="addService(provider)">
             <span class="provider-mark" :data-provider="provider.id" aria-hidden="true"><Cpu v-if="provider.id === 'ollama'" :size="20" /><Settings2 v-else-if="provider.id === 'custom'" :size="20" /><Cloud v-else :size="20" /></span>
             <span class="provider-label"><strong>{{ provider.id === 'custom' ? uiText('自定义服务') : provider.name }}</strong><small>{{ provider.id === 'custom' ? uiText('填写自己的 API 地址') : provider.id === 'ollama' ? uiText('本机运行') : providerHost(provider.address) }}</small></span>
             <ChevronRight :size="15" aria-hidden="true" />

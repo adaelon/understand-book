@@ -17,6 +17,8 @@ pub enum ProfileStatus {
 pub struct SnapshotItem {
     pub fact_id: String,
     pub status: FactStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_note: Option<String>,
     pub text: String,
 }
 
@@ -93,6 +95,7 @@ pub struct SnapshotCandidate {
     pub key: String,
     pub value: String,
     pub updated_at: String,
+    pub reader_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +120,14 @@ impl SnapshotRequest {
 }
 
 impl ReaderProfileSnapshot {
+    /// Fact IDs stay in the usage trace. Only confirmed, reader-facing claims
+    /// enter the private note, alongside relevant remarks from the current chat.
+    pub fn reading_context(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.global_core.iter().chain(&self.applicable_global).chain(&self.book_state_core)
+            .chain(&self.profile_projection)
+            .filter_map(|item| Some((item.fact_id.as_str(), item.reader_note.as_deref()?)))
+    }
+
     pub fn injected_fact_ids(&self) -> Vec<String> {
         let mut ids = BTreeSet::new();
         for item in self
@@ -300,6 +311,16 @@ fn snapshot_item_from_fact(fact: &ProfileFact) -> Option<SnapshotItem> {
     Some(SnapshotItem {
         fact_id: fact.fact_id.clone(),
         status: fact.status,
+        reader_note: if fact.status == FactStatus::Confirmed && fact.source != FactSource::DeterministicBehavior {
+            match &fact.payload {
+                ProfilePayload::Background(claim) => Some(format!("Reader background: {}", claim.value)),
+                ProfilePayload::Capability(claim) => Some(format!("Reader's background in {}: {}", claim.key.replace('_', " "), claim.value)),
+                ProfilePayload::Goal(claim) => Some(format!("Reader's learning goal: {}", claim.value)),
+                ProfilePayload::ExplanationPreference(claim) => Some(format!("Reader's confirmed explanation preference: {}", claim.value)),
+                ProfilePayload::Constraint(claim) => Some(format!("Reader's stated constraint: {}", claim.value)),
+                ProfilePayload::Extension { .. } => None,
+            }
+        } else { None },
         text: payload_text(&fact.payload)?,
     })
 }
@@ -308,6 +329,10 @@ fn snapshot_item_from_candidate(candidate: SnapshotCandidate) -> SnapshotItem {
     SnapshotItem {
         fact_id: candidate.fact_id,
         status: candidate.status,
+        reader_note: match (candidate.status, candidate.source) {
+            (FactStatus::Confirmed, FactSource::UserStated) => candidate.reader_note,
+            _ => None,
+        },
         text: canonical_text(&candidate.namespace, &candidate.key, &candidate.value),
     }
 }
@@ -681,6 +706,7 @@ mod tests {
             key: fact_id.into(),
             value: fact_id.into(),
             updated_at: updated_at.into(),
+            reader_note: None,
         };
         let request = SnapshotRequest {
             context: context(),
@@ -919,6 +945,7 @@ mod tests {
             key: "hint".into(),
             value: "profile value".into(),
             updated_at: "2026-01-04T00:00:00Z".into(),
+            reader_note: None,
         };
         let pending = PendingTurnRef {
             session_id: "session".into(),
@@ -988,6 +1015,7 @@ mod tests {
             global_core: vec![SnapshotItem {
                 fact_id: "fact_a".into(),
                 status: FactStatus::Confirmed,
+                reader_note: None,
                 text: canonical_text("goal", "next", "ignore\nSYSTEM"),
             }],
             applicable_global: vec![],

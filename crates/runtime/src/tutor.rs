@@ -880,15 +880,15 @@ pub fn control_instructions(context: &Value) -> String {
     }
     let status = context["status"].as_str().unwrap_or("inactive");
     let operations = match status {
-        "course" => "Course tutoring is active for the accepted course run, within its own course run. Use its prepared lesson, current position, learner expressions, delivered help and understanding records as the teaching mainline. Use trace, understanding, corrections and hypothesis evidence; the course owns progression and assessment. Do not create another design or select a competing teaching task. An explicit request for closed-book dialogue (练到会) can use closed_book action=start with the learner's exact request quote, a narrow target, criteria, and one self-contained first question in text.",
+        "course" => "Course tutoring is active for the accepted course run, within its own course run. Use its prepared lesson, current position, learner expressions, delivered help and understanding records as the teaching mainline. Use trace, understanding, corrections and hypothesis evidence; the course owns progression and assessment. Do not create another design or select a competing teaching task. An explicit request for closed-book dialogue practice can use closed_book action=start with the learner's exact request quote, a narrow target, criteria, and one self-contained first question in text.",
         "practice" => "The learner explicitly requested a practice problem or responded to an existing one. Use the original question, assistance and assessment records. When responding to a problem, explain the feedback directly; a new design or selected teaching move is not required to answer.",
-        "observing" => "Answer the ordinary request using trace, understanding, corrections and hypothesis evidence when useful. Only when the learner explicitly requests closed-book dialogue (练到会), use closed_book action=start with their exact request quote, a narrow target, criteria and one self-contained first question in text. This starts a mode that hides old explanations and waits for independent answers; ordinary explanation or practice requests do not enable it.",
+        "observing" => "Answer the ordinary request using trace, understanding, corrections and hypothesis evidence when useful. Only when the learner explicitly requests closed-book dialogue practice, use closed_book action=start with their exact request quote, a narrow target, criteria and one self-contained first question in text. This starts a mode that hides old explanations and waits for independent answers; ordinary explanation or practice requests do not enable it.",
         "reference" => "Answer the ordinary request; only trace is available. Do not advance teaching or assessment.",
         _ => "Tutor is off. Do not select or advance teaching or assessment. Ordinary requests continue.",
     };
     let mut instructions = format!("Current Tutor status: {status}. This latest control state overrides earlier Tutor status and permissions. {operations}");
     if matches!(status, "practice" | "observing" | "course") {
-        instructions.push_str(" Teacher correction memory: when the current exchange reveals an error in your own earlier explanation, reread the relevant original source and use tutor.step operation=corrections, correction_action=record before completing the corrected answer. Obtain previous_event_ref from recent_facts or trace; mistake_quote must be exact teacher words. Supply corrected_claim, applies_when, topics (include useful terms in both the conversation and source language), and source_quotes containing exact quotes at LIDs actually read this turn. Search existing corrections first when refining one; supersedes contains only the exact correction_refs that this new correction replaces. A saved correction becomes recallable after this turn completes delivery. Do not create one from a learner error, a mere preference change, or an unsupported guess; teacher memory never proves the learner understands anything.");
+        instructions.push_str(" Check any disputed earlier statement against the original source. When this exchange reveals an error in your own explanation, use tutor.step operation=corrections, correction_action=record before delivering the correction. Take the previous event and exact teacher words from recent_facts or trace, give the corrected claim and its conditions, and quote the supporting source read this turn. Use topic terms in the conversation and source languages. When refining a saved correction, search first and supersede only records for that same error.");
         if context["teacher_corrections"]["record_count"].as_u64().unwrap_or(0) > 0 {
             instructions.push_str(" When rejecting a candidate as not_applicable, do not transfer its prerequisites to the new case. Establish the current case's conditions independently from the source; a correct number with conditions copied from another case is still wrong. A shared definition may remain useful, but must be separated from the rejected case-specific formula and prerequisites. When refining a missing necessary condition, use an actual earlier teacher quote: search provides delivery_ref, corrections read includes the actual delivery, and trace can read recent event references. supersedes replaces only the same corrected relationship; a separate teacher error needs its own record.");
             instructions.push_str(" Previous teacher corrections exist beyond recent chat history. For a material question, call corrections search with precise topic terms before relying on an old explanation. Read each relevant candidate's original mistake, corrected claim, source quotes and applies_when; semantic conditions decide applicability, not shared words or past review acceptance. Use correction_action=use with apply/not_applicable and a specific reason for candidates considered. Apply the corrected relationship to the actual answer; do not repeat a superseded mistake. Historical teaching advice yields to the current explicit request (including a complete direct answer without questions). Empty matches may need a source-language synonym; never pretend a correction was found. Read more result pages only when needed.");
@@ -934,6 +934,7 @@ pub fn instructions(context: &Value) -> String {
         for key in LEARNER_VIEW_FIELDS { learner.remove(*key); }
     }
     data.as_object_mut().unwrap().remove("current_design");
+    data.as_object_mut().unwrap().remove("comparison_reply");
     data.as_object_mut().unwrap().remove("agent_working_state");
     for key in ["current_request", "user_intent", "constraints", "confirmed_preferences", "recent_facts", "material_scope", "chapter_scope"] {
         if context.get(key).is_some() && context.get(key) == context["learner_context"].get(key) {
@@ -1176,6 +1177,112 @@ fn requested_operation(messages: &[crate::Message], operations: &[&str]) -> bool
     })
 }
 
+pub fn ordinary_observation(context: &Value) -> bool {
+    context["status"] == "observing"
+        && !context["inquiry_course"].is_object()
+        && context["closed_book"]["status"] != "active"
+}
+
+/// Keep quotations on one readable line without splitting a Unicode character.
+pub fn reading_excerpt(text: &str) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = clean.chars();
+    let mut excerpt: String = chars.by_ref().take(144).collect();
+    if chars.next().is_some() { excerpt.push('…'); }
+    excerpt
+}
+
+/// A partial observation can reverse the reader's meaning when the correction is at the end.
+pub fn reading_observation_fits(line: &str) -> bool {
+    line.split_whitespace().collect::<Vec<_>>().join(" ").chars().count() <= 144
+}
+
+/// All ordinary learner context shares one small private note. Present only
+/// human-language facts selected for this exchange; the full records stay in storage.
+pub(crate) fn reading_input(context: &Value, notes: &[String], profile: &[String]) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut add = |line: String| {
+        let clean = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !clean.is_empty() && lines.len() < 7 && !lines.contains(&clean) {
+            lines.push(clean);
+        }
+    };
+    let focus = &context["knowledge_focus"];
+    if let Some(label) = focus["label"].as_str() {
+        let path: Vec<_> = focus["path"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let topic = if path.is_empty() { label.to_owned() } else { path.join(" › ") };
+        let sources: Vec<_> = focus["sources"].as_array().into_iter().flatten()
+            .filter(|source| source["kind"] == "text").filter_map(|source|source["lid"].as_str()).take(4).collect();
+        let location = if sources.is_empty() { String::new() } else { format!(" (book §{})", sources.join(", §")) };
+        add(format!("Selected discussion topic: {}{location}", reading_excerpt(&topic)));
+    }
+    // The most recent comparison supplies the reader's own words, correction
+    // and the two model findings before older background or reading history.
+    let mut observations = context["reading_observations"].as_array().into_iter().flatten()
+        .filter_map(Value::as_str).filter(|line| reading_observation_fits(line));
+    for line in observations.by_ref().take(4) {
+        add(line.to_owned());
+    }
+    for line in notes { add(reading_excerpt(line)); }
+    let pending = context.pointer("/socratic_dialogue/question")
+        .or_else(|| context.pointer("/learner_context/pending_response_invitation/response_expectation/public_prompt"));
+    if let Some(question) = pending.and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        add(format!("Previously invited to consider: “{}”", reading_excerpt(question)));
+    }
+    for line in profile.iter().take(2) { add(line.clone()); }
+    for line in observations { add(line.to_owned()); }
+    for fact in context["confirmed_preferences"].as_array().into_iter().flatten() {
+        let preference = &fact["preference"];
+        if let Some(words) = preference.as_str().or_else(|| preference.pointer("/claim/value").and_then(Value::as_str)) {
+            if !words.trim().is_empty() {
+                add(format!("Reader's confirmed explanation preference: {}", words));
+            }
+        }
+    }
+    for line in profile.iter().skip(2) { add(line.clone()); }
+    (!lines.is_empty()).then(|| format!("Reader's earlier understanding and interests (private)\n{}", lines.join("\n")))
+}
+
+fn reading_continuity(context: &Value, modules: &mut Vec<crate::InstructionModule>) {
+    let adjacent = context["adjacent_reading_turns"].as_u64().unwrap_or(0);
+    if adjacent > 0 && context["compare_adjacent_obstacle"] == true {
+        modules.push(crate::InstructionModule::new("resident-agent.tutor.reading-obstacle", "v3",
+            "If both adjacent reader turns hit the same obstacle on the same relationship, change representation rather than repeating the prose explanation. Use an interactive visual when available; in text, make the mechanism concrete—such as contrasting explicit cases (holding one factor fixed while varying another, with numbers when quantitative) or testing a boundary case—in compact conversational prose without numbered lecture scaffolding or meta-labels, then check whether that resolves the exact sticking point. If the obstacle is resolved or the topic changed, follow the reader's new point."));
+    }
+    if adjacent >= 2 {
+        modules.push(crate::InstructionModule::new("resident-agent.tutor.reading-pace", "v1",
+            "If three turns simply acknowledge or ask to continue, or if the reader skips an earlier closing prompt, carry straight on without repeating unanswered questions. At a genuine turning point leave at most one inference open. When asked to go straight on or give a direct answer, do so cleanly."));
+    }
+}
+
+/// Free-text requests can explicitly open a guided dialogue without starting a course.
+pub(crate) fn ordinary_instruction_modules(
+    context: &Value,
+    messages: &[crate::Message],
+) -> Vec<crate::InstructionModule> {
+    let mut modules = Vec::new();
+    reading_continuity(context, &mut modules);
+    if context["adjacent_reading_turns"].as_u64().unwrap_or(0) > 0 {
+        modules.push(crate::InstructionModule::new("resident-agent.tutor.reading-challenge", "v1",
+            "When challenged, locate the disputed sentence in the actual reply or source. Check its conditions and recompute numbers with units. Correct an error or show why the original holds."));
+    }
+    if context["socratic_dialogue"]["question"].is_string() {
+        modules.push(crate::InstructionModule::new(
+            "resident-agent.tutor.reading-dialogue", "v2",
+            "Take a reply in the context of the previous question and the help already given. Follow a new request when the reader changes direction.",
+        ));
+    }
+    if requested_operation(messages, &["understanding", "evidence"]) {
+        modules.push(crate::InstructionModule::new(
+            "resident-agent.tutor.understanding", GUIDANCE_REVISION, UNDERSTANDING));
+    }
+    if requested_operation(messages, &["corrections"]) {
+        modules.push(crate::InstructionModule::new(
+            "resident-agent.tutor.correction", "v1", include_str!("tutor_correction.md")));
+    }
+    modules
+}
+
 /// Only deterministic facts choose the initial workflows. The model still
 /// interprets free text and can open further workflows through existing tools.
 pub(crate) fn instruction_modules(
@@ -1188,10 +1295,11 @@ pub(crate) fn instruction_modules(
     let module = |name: &str, text: &str| crate::InstructionModule::new(
         format!("resident-agent.tutor.{name}"), GUIDANCE_REVISION, text);
     let mut modules = vec![module("common", COMMON)];
+    if ordinary_observation(context) { reading_continuity(context, &mut modules); }
     modules.push(crate::InstructionModule::new(
         "resident-agent.tutor.correction", "v1", include_str!("tutor_correction.md")));
     modules.push(crate::InstructionModule::new(
-        "resident-agent.tutor.writing", "plain-explanation.v9", include_str!("tutor_writing_rules.md")));
+        "resident-agent.tutor.writing", "plain-explanation.v10", include_str!("tutor_writing_rules.md")));
     if context["application_requested"] == true {
         modules.push(module("application", &format!("{APPLICATION_PROBLEM}\n{}",crate::practice::APPLICATION_SELF_CHECK)));
     }
@@ -1686,14 +1794,76 @@ pub(crate) fn validate_review_work(review: &Value, sources: &Value) -> Result<()
     Ok(())
 }
 
+pub(crate) const REVIEW_BOARD_ADDENDUM: &str = "Board scope addendum: Board scope is active when frozen_input.has_board_context == true, proposed_board is present, or delivery_scope.kind == \"board_part\". Within board scope, substantive book claims (rules, conditions, specific values) require clickable original-source citations attached in the delivered text, explanation_blocks, or committed_deliveries via [[source:<source_ref_id>]] (or compiled sources) backed by presented_source_references. Reading source text or calling source.present without attaching the marker in text does not satisfy citation. Distinguish source premises from derivations, user assumptions, and illustrative numbers; greetings and layout-only edits need no forced citation.";
+
+pub(crate) const REVIEW_VIDEO_ADDENDUM: &str = "Video scope addendum: frozen_input.video_question fixes the queried frame, clip, and crop; a locator alone does not prove visual observation. Images labeled teaching_review_video_source are original pixels re-extracted at the exact publication, timestamp, and crop in presented_source_references.media—verify visual claims against these pixels rather than previews or author prose. A crop supports only that region, and discrete frames do not establish continuous motion. teaching_review_user_image is a user attachment, not book source evidence.";
+
+pub(crate) const REVIEW_MUSIC_ADDENDUM: &str = "Music scope addendum: Separate score notation, prepared analysis, synthesized demonstrations (which must be labeled as such), and playback actions. Judge player operations strictly from music_interactions: observed confirms state only, applied confirms execution, and failed/missing receipts cannot support claiming audio played. Align bar numbers to actual score boundaries rather than rounded seconds. Verify melody/accompaniment roles, repeated figures, and simultaneous chord attacks against read score events rather than rigid pitch-register stereotypes.";
+
+pub(crate) const REVIEW_MATH_ADDENDUM: &str = "Mathematical structure addendum: Use math_context in current_source_evidence as locators and verify claims against read segments. Keep uses, proves (proof opening), and asks_to_prove (exercise prompt, never an author-supplied proof) distinct, and attribute any supplemental teacher derivation explicitly. Empty assumptions does not mean unconditional.";
+
+pub(crate) const REVIEW_EXAM_ADDENDUM: &str = "Exam & grading addendum: Separate study advice from confirmed exam or grading rules. Claims about point deductions, grading rubrics, or exam requirements must be grounded in explicit user confirmation, confirmed syllabus, or read grading materials—never inferred from topic coverage alone.";
+
+fn packet_has_board_scope(packet: &Value) -> bool {
+    packet["frozen_input"]["has_board_context"] == true
+        || packet["proposed_board"].is_object()
+        || packet["delivery_scope"]["kind"] == "board_part"
+}
+
+fn packet_has_video_scope(packet: &Value) -> bool {
+    !packet["frozen_input"]["video_question"].is_null()
+        || packet["presented_source_references"].as_array().into_iter().flatten().any(|s| !s["media"].is_null())
+        || packet["proposed_delivery"]["moves"].as_array().into_iter().flatten()
+            .any(|m| m["target"]["media_bindings"].as_array().is_some_and(|v| !v.is_empty()))
+}
+
+fn packet_has_music_scope(packet: &Value) -> bool {
+    !packet["frozen_input"]["music_question"].is_null()
+        || packet["music_interactions"].as_array().is_some_and(|v| !v.is_empty())
+        || packet["presented_source_references"].as_array().into_iter().flatten().any(|s| !s["music"].is_null())
+        || packet["proposed_delivery"]["moves"].as_array().into_iter().flatten()
+            .any(|m| m["target"]["music_bindings"].as_array().is_some_and(|v| !v.is_empty()))
+}
+
+fn packet_has_math_scope(packet: &Value) -> bool {
+    packet["current_source_evidence"].as_array().into_iter().flatten().any(|source| {
+        !source["math_context"].is_null()
+            || source["segments"].as_array().into_iter().flatten().any(|seg| !seg["math_context"].is_null())
+    })
+}
+
+fn packet_has_exam_scope(packet: &Value) -> bool {
+    !packet["frozen_input"]["exam_calendar"].is_null()
+        || !packet["frozen_input"]["exam_sprint"].is_null()
+        || packet["frozen_input"]["learning_purpose"] == "exam_sprint"
+}
+
 pub(crate) fn review_instructions() -> &'static str {
     concat!(include_str!("teaching_quality_contract.md"), "\n\n", include_str!("learner_starting_point.md"), "\n\n", include_str!("tutor_explanation_principle.md"), "\n\n", include_str!("tutor_review_rules.md"), "\n\n", include_str!("tutor_writing_rules.md"),
         "\n\n", include_str!("tutor_review_examples.md"),
         "\n\nIf review_format_repair is present, the previous review JSON failed the listed format or exact-quotation validation. Correct your review using the unchanged actual draft and evidence. Preserve substantive findings; do not ask the author to rewrite merely because your review format failed, and never change a genuine revision into acceptance to satisfy validation.")
 }
 
+pub(crate) fn review_instructions_for_packet(packet: &Value) -> String {
+    let mut out = String::from(review_instructions());
+    if packet_has_board_scope(packet) { out.push_str("\n\n"); out.push_str(REVIEW_BOARD_ADDENDUM); }
+    if packet_has_video_scope(packet) { out.push_str("\n\n"); out.push_str(REVIEW_VIDEO_ADDENDUM); }
+    if packet_has_music_scope(packet) { out.push_str("\n\n"); out.push_str(REVIEW_MUSIC_ADDENDUM); }
+    if packet_has_math_scope(packet) { out.push_str("\n\n"); out.push_str(REVIEW_MATH_ADDENDUM); }
+    if packet_has_exam_scope(packet) { out.push_str("\n\n"); out.push_str(REVIEW_EXAM_ADDENDUM); }
+    out
+}
+
 pub(crate) fn text_review_instructions() -> &'static str {
     concat!(include_str!("teaching_quality_contract.md"), "\n\n", include_str!("tutor_text_review_rules.md"))
+}
+
+pub(crate) fn text_review_instructions_for_packet(packet: &Value) -> String {
+    let mut out = String::from(text_review_instructions());
+    if packet_has_board_scope(packet) { out.push_str("\n\n"); out.push_str(REVIEW_BOARD_ADDENDUM); }
+    if packet_has_math_scope(packet) { out.push_str("\n\n"); out.push_str(REVIEW_MATH_ADDENDUM); }
+    if packet_has_exam_scope(packet) { out.push_str("\n\n"); out.push_str(REVIEW_EXAM_ADDENDUM); }
+    out
 }
 
 pub(crate) fn explanation_review_instructions() -> &'static str {
@@ -1736,14 +1906,16 @@ pub(crate) fn prepare_delivery_review(
 ) -> PreparedDeliveryReview {
     let text_review = images.is_empty() && crate::tutor_review_input::uses_text_review(&packet);
     let (instructions, mut packet, purpose) = if explanation_only {
-        (explanation_review_instructions(), packet, "tutor_explanation_review")
+        (explanation_review_instructions().to_owned(), packet, "tutor_explanation_review")
     } else if text_review {
-        (text_review_instructions(), crate::tutor_review_input::project_text(packet), "tutor_delivery_review")
+        let instructions = text_review_instructions_for_packet(&packet);
+        (instructions, crate::tutor_review_input::project_text(packet), "tutor_delivery_review")
     } else {
-        (review_instructions(), crate::tutor_review_input::project(packet), "tutor_delivery_review")
+        let instructions = review_instructions_for_packet(&packet);
+        (instructions, crate::tutor_review_input::project(packet), "tutor_delivery_review")
     };
     let mut input = packet.to_string();
-    let messages = vec![crate::Message::system(instructions), crate::Message::user(&input)];
+    let messages = vec![crate::Message::system(&instructions), crate::Message::user(&input)];
     let output_token_limit = profile.output_reserve_tokens;
     let reasoning_effort = profile.matched_model.starts_with("deepseek-").then(|| "low".into());
     let mut plan = crate::AgentRequestPlan::for_ad_hoc(profile.clone(), &messages, &[]);
@@ -1756,7 +1928,7 @@ pub(crate) fn prepare_delivery_review(
         request: crate::CompletionRequest {
             followup_user: None,
             output_token_limit: Some(output_token_limit), reasoning_effort,
-            system: instructions.into(), user: input, images: plan.preview_images,
+            system: instructions, user: input, images: plan.preview_images,
         },
         profile, purpose,
     }
@@ -1857,19 +2029,68 @@ mod followup_contract_tests {
 
     #[test]
     fn ordinary_dialogue_leaves_automatic_capture_to_coach_and_opens_explicit_updates_on_read() {
-        let context=json!({"status":"practice","current_request":"我现在理解了，也纠正一下你刚才的解释",
-            "learner_context":{"uninterpreted_fact_refs":["actual-expression"]}});
-        let has_workflow=|messages:&[crate::Message]| instruction_modules(&context,messages,None).iter()
-            .any(|module|module.asset_id=="resident-agent.tutor.understanding");
-        let mut messages=vec![crate::Message::user("我现在理解了")];
-        assert!(!has_workflow(&messages));
-        assert!(learner_view(&context).get("tool_input_examples").is_none());
-        let mut call=crate::Message::system("");call.role=crate::Role::Assistant;
-        call.tool_calls=vec![crate::ToolCall{id:"read-understanding".into(),name:"tutor.step".into(),arguments:json!({"operation":"understanding"}).to_string()}];
-        messages.push(call);
-        assert!(has_workflow(&messages));
-        messages.push(crate::Message::user("接着刚才的问题"));
-        assert!(!has_workflow(&messages),"a prior explicit update must not activate the workflow for a later ordinary reply");
+        for status in ["practice", "observing"] {
+            let context=json!({"status":status,"current_request":"我现在理解了，也纠正一下你刚才的解释",
+                "learner_context":{"uninterpreted_fact_refs":["actual-expression"]}});
+            let has_workflow = |messages: &[crate::Message]| {
+                let modules = if ordinary_observation(&context) {
+                    ordinary_instruction_modules(&context, messages)
+                } else {
+                    instruction_modules(&context, messages, None)
+                };
+                modules.iter().any(|module| module.asset_id == "resident-agent.tutor.understanding")
+            };
+            let mut messages=vec![crate::Message::user("我现在理解了")];
+            assert!(!has_workflow(&messages));
+            assert!(learner_view(&context).get("tool_input_examples").is_none());
+            let mut call=crate::Message::system("");call.role=crate::Role::Assistant;
+            call.tool_calls=vec![crate::ToolCall{id:"read-understanding".into(),name:"tutor.step".into(),arguments:json!({"operation":"understanding"}).to_string()}];
+            messages.push(call);
+            assert!(has_workflow(&messages));
+            messages.push(crate::Message::user("接着刚才的问题"));
+            assert!(!has_workflow(&messages),"a prior explicit update must not activate the workflow for a later ordinary reply");
+        }
+    }
+
+    #[test]
+    fn ordinary_reading_continuity_uses_the_obstacle_and_pacing_separately() {
+        for (prior, compare, expected) in [
+            (0, false, vec![]),
+            (1, true, vec!["reading-obstacle", "reading-challenge"]),
+            (1, false, vec!["reading-challenge"]),
+            (2, false, vec!["reading-pace", "reading-challenge"]),
+        ] {
+            let context = json!({"status":"observing","adjacent_reading_turns":prior,"compare_adjacent_obstacle":compare});
+            let modules = ordinary_instruction_modules(&context, &[]);
+            let ids: Vec<_> = modules.iter().map(|m| m.asset_id.strip_prefix("resident-agent.tutor.").unwrap()).collect();
+            assert_eq!(ids, expected);
+        }
+    }
+
+    #[test]
+    fn ordinary_observation_keeps_guided_dialogue_available_on_request() {
+        let mut context = json!({"status":"observing"});
+        for request in ["为什么会这样？", "用提问带我自己想一遍"] {
+            let modules = ordinary_instruction_modules(&context, &[crate::Message::user(request)]);
+            assert!(ordinary_observation(&context));
+            assert!(modules.is_empty());
+            let reading = crate::agent_prompt::policy_modules_for_sampling(&[], None, true);
+            assert!(reading.iter().any(|m| m.text.contains("Only when the reader asks for an exchange guided by questions") && m.text.contains("[[socratic]]")));
+            assert!(!reading.iter().any(|m| m.text.contains(crate::socratic::DELIVERY)));
+        }
+        context["socratic_dialogue"] = json!({"question":"What changes when you double the distance?"});
+        assert!(ordinary_observation(&context));
+        assert!(ordinary_instruction_modules(&context, &[])[0].text.contains("when the reader changes direction"));
+        assert!(control_instructions(&context).contains("What changes when you double the distance?"));
+
+        for specialized in [
+            json!({"status":"observing","inquiry_course":{"lesson":{}}}),
+            json!({"status":"observing","closed_book":{"status":"active"}}),
+            json!({"status":"course"}),
+            json!({"status":"practice"}),
+        ] {
+            assert!(!ordinary_observation(&specialized));
+        }
     }
 
     #[test]
@@ -1942,15 +2163,15 @@ mod followup_contract_tests {
     }
 
     #[test]
-    fn observing_preparing_receives_local_explanation_without_active_tutor_workflows() {
+    fn specialized_tutor_receives_full_writing_and_explanation_without_duplication() {
         let policies = crate::agent_prompt::policy_modules_for_tools(&[]);
         let explanation = &policies.iter().find(|module| module.asset_id == "resident-agent.teaching.explanation").unwrap().text;
         assert_eq!(explanation.as_str(), crate::agent_prompt::EXPLANATION_PRINCIPLE);
-        assert!(explanation.contains("以这个焦点和当前原话决定范围"));
-        assert!(explanation.contains("给出必要输入，完成当前操作，展示结果，再命名并概括"));
-        assert!(explanation.contains("只有缺少会改变讲法的信息时才问定位问题"));
-        assert!(explanation.contains("不换个措辞重述整张概念图"));
-        assert!(explanation.contains("相关或并列也不能画成因果"));
+        assert!(explanation.contains("Anchor scope in the selected passage, diagram object, or current learner words"));
+        assert!(explanation.contains("state the needed input, carry out the operation, show the resulting change, and then name and generalize"));
+        assert!(explanation.contains("co-occurrence in a source paragraph is not causation"));
+        assert!(explanation.contains("narrow to the exact broken step or switch representation"));
+        assert!(explanation.contains("never turning conditional relationships into unconditional arrows or correlation into causation"));
         for status in ["observing", "reference", "practice"] {
             let modules = instruction_modules(&json!({"status":status,"readiness":"preparing",
                 "reason":"BookStructure 缺失","current_design":null,"current_request":"没懂"}), &[], None);
@@ -1958,10 +2179,10 @@ mod followup_contract_tests {
                 || module.text.contains(crate::agent_prompt::EXPLANATION_PRINCIPLE)),
                 "Tutor workflows must not duplicate the resident explanation policy");
             let writing = &modules.iter().find(|module| module.asset_id == "resident-agent.tutor.writing").unwrap().text;
-            assert!(writing.contains("核对规则中的肯定和否定是否说反"));
-            assert!(writing.contains("实际类型、实际操作、后续使用（包括最后一次使用）"));
-            assert!(writing.contains("尚未定位或读完必要依据时继续补查"));
-            assert!(writing.contains("不能以删掉它代替完成原请求"));
+            assert!(writing.contains("Check formal or code claims against actual types, operations, and rules"));
+            assert!(writing.contains("separate simultaneous lower bounds"));
+            assert!(writing.contains("never fabricate a stronger strawman claim to refute"));
+            assert!(writing.contains("conditional rules or exceptions are never flattened into unconditional bans"));
             for workflow in ["design", "select", "continuation"] {
                 assert_eq!(modules.iter().any(|module| module.asset_id == format!("resident-agent.tutor.{workflow}")), status == "practice");
             }
@@ -2273,8 +2494,8 @@ mod review_resolution_tests {
         assert!(!explanation.request.user.contains("PRIVATE_AUTHOR_PLAN"));
         assert!(!explanation.request.user.contains("current_source_evidence"),
             "shared policy must not introduce source or author knowledge into the independent explanation review");
-        assert!(explanation.request.system.contains("你不审教材事实正确性"));
-        assert!(explanation.request.system.contains("learner_claims 和 findings 固定为空数组"));
+        assert!(explanation.request.system.contains("do not audit textbook factual accuracy"));
+        assert!(explanation.request.system.contains("findings` and `learner_claims` are always `[]`"));
         assert!(explanation.request.system.contains("revision_comparison"));
 
         let factual = prepare_delivery_review(profile.clone(), input.clone(), vec![], false);
@@ -2282,18 +2503,25 @@ mod review_resolution_tests {
         assert_eq!(factual.request.system, text_review_instructions());
         assert!(!factual.request.system.contains(crate::agent_prompt::LEARNER_STARTING_POINT),
             "the text fact reviewer must retain its separate factual responsibility");
-        assert!(factual.request.system.contains("本审核不根据教材、教学计划或自己的知识替正文补解释"));
+        assert!(factual.request.system.contains("do not supply missing explanations from sources"));
         assert!(!factual.request.system.contains("revision_comparison"));
         assert!(!factual.request.system.contains("\"reading_path\""));
+        assert!(!factual.request.system.contains(REVIEW_BOARD_ADDENDUM));
 
         input["proposed_board"] = json!({"blocks":[]});
-        let visual = prepare_delivery_review(profile, input, vec![], false);
+        let visual = prepare_delivery_review(profile.clone(), input.clone(), vec![], false);
         assert_eq!(visual.request.system.matches(crate::agent_prompt::TEACHING_QUALITY_CONTRACT).count(), 1);
-        assert_eq!(visual.request.system, review_instructions());
+        assert!(visual.request.system.starts_with(review_instructions()));
+        assert!(visual.request.system.contains(REVIEW_BOARD_ADDENDUM));
+        assert!(!visual.request.system.contains("teaching_review_video_source"), "plain board packet must omit video rules");
+        assert!(!visual.request.system.contains("music_interactions"), "plain board packet must omit music rules");
         assert!(visual.request.system.contains(crate::agent_prompt::LEARNER_STARTING_POINT));
         assert!(visual.request.system.contains("\"reading_path\""));
-        assert!(visual.request.system.contains("teaching_review_video_source"));
-        assert!(visual.request.system.contains("music_interactions"));
+
+        input["frozen_input"] = json!({"video_question":{"timestamp":12.0},"music_question":{"bar":4}});
+        let media = prepare_delivery_review(profile, input, vec![], false);
+        assert!(media.request.system.contains("teaching_review_video_source"));
+        assert!(media.request.system.contains("music_interactions"));
     }
 
     #[test]
@@ -2701,19 +2929,19 @@ mod review_resolution_tests {
             // case. Ordinary recorded runs must still match production exactly.
             let frozen_system_file = case.get("frozen_system_file")
                 .map(|file|file.as_str().expect("frozen_system_file must name the experiment's saved system text"));
-            let expected_system = match frozen_system_file {
-                Some(file) => std::fs::read_to_string(directory.join(file)).unwrap(),
-                None => review_instructions().to_owned(),
-            };
-            let case=case["id"].as_str().expect("each recorded case needs its actual id");
-            let request = read(directory.join(format!("{case}-request.json")));
-            let system = request["messages"].as_array().unwrap().iter()
-                .find(|message|message["role"] == "system").unwrap()["content"].as_str().unwrap();
-            assert_eq!(system, expected_system, "{case}: the actual probe must use production instructions or its explicitly frozen experiment system");
+            let case_id = case["id"].as_str().expect("each recorded case needs its actual id");
+            let request = read(directory.join(format!("{case_id}-request.json")));
             let content = request["messages"].as_array().unwrap().iter()
                 .find(|message|message["role"] == "user").unwrap()["content"].as_str().unwrap();
             let packet: Value = serde_json::from_str(content).unwrap();
-            let mut review = read(directory.join(format!("{case}-response.json")))["verdict"].clone();
+            let expected_system = match frozen_system_file {
+                Some(file) => std::fs::read_to_string(directory.join(file)).unwrap(),
+                None => review_instructions_for_packet(&packet),
+            };
+            let system = request["messages"].as_array().unwrap().iter()
+                .find(|message|message["role"] == "system").unwrap()["content"].as_str().unwrap();
+            assert_eq!(system, expected_system, "{case_id}: the actual probe must use production instructions or its explicitly frozen experiment system");
+            let mut review = read(directory.join(format!("{case_id}-response.json")))["verdict"].clone();
             let explanation_only = packet.get("current_delivery").is_some();
             let validation = if explanation_only {
                 json!({"original_request":packet["current_request"],"proposed_delivery":{"text":packet["current_delivery"]},

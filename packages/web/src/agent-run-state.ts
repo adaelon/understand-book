@@ -135,7 +135,7 @@ export function agentFailureMessage(error: AgentChatTurn['error'], summary?: Age
   if (!error) return;
   if (error.error_code === 'AGENT_RUN_CANCELLED') return;
   if (error.error_code === 'MODEL_OUTPUT_LIMIT') return uiText('本次生成达到单次输出上限。');
-  if (error.error_code === 'LOCAL_AGENT_UNAVAILABLE') return uiText('本机 Agent 未能完成回答。请检查连接和终端登录状态，再重试原问题。');
+  if (error.error_code === 'LOCAL_AGENT_UNAVAILABLE') return uiText('当时使用的本机 Agent 未能完成这次回答。');
   if (error.error_code === 'VIDEO_DRAFT_INVALID') return uiText('问题未提交：视频提问内容无效，请检查所选画面或附件后重新发送。');
   if (error.error_code === 'HTTP_413' || error.error_code === 'REQUEST_TOO_LARGE') return uiText('图片或附件过大，请缩小后重新发送。');
   if (error.error_code === 'SUBMISSION_STORAGE_FAILED') return uiText('问题尚未发送，浏览器暂时无法保存重试信息。请保留内容后重试。');

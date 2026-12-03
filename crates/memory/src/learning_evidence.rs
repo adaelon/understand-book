@@ -576,6 +576,59 @@ impl LearningStore {
         rows.map(|r|serde_json::from_str(&r.map_err(storage)?).map_err(storage)).collect()
     }
 
+    pub fn has_reading_focus(&self, binding: &TeachingBinding) -> Result<bool, ToolError> {
+        self.connection.query_row("SELECT EXISTS(SELECT 1 FROM understanding_focus
+            WHERE learning_workspace_id=? AND source_id=? AND source_revision=?)",
+            params![self.workspace_scope, binding.source_id, binding.source_revision], |r| r.get(0))
+            .map_err(storage)
+    }
+
+    /// Narrow cheap relationship metadata before reading the selected history.
+    /// Older matching expressions remain eligible even after many unrelated chats.
+    pub fn related_reading_focuses(
+        &self, binding: &TeachingBinding, terms: &[String], selected: bool,
+        mut in_selection: impl FnMut(&crate::teaching::TeachingTarget) -> bool,
+    ) -> Result<Vec<crate::teaching::TeachingTarget>, ToolError> {
+        const LIMIT: usize = 12;
+        let mut found = Vec::new();
+        if !terms.is_empty() {
+            let mut query = self.connection.prepare("WITH matches AS (
+                SELECT json_extract(e.evidence,'$.target.focus_ref') AS focus,
+                    (SELECT count(*) FROM json_each(?4) t WHERE instr(lower(
+                        json_extract(e.evidence,'$.target.learning_focus') || ' ' ||
+                        coalesce(json_extract(e.evidence,'$.correction'),json_extract(e.evidence,'$.learner_quote'),'') || ' ' ||
+                        coalesce(json_extract(e.evidence,'$.understanding.difficulties'),'')
+                    ),t.value)>0) AS hits,e.seq
+                FROM learning_evidence e WHERE e.learning_workspace_id=?1 AND e.source_id=?2
+                    AND json_extract(e.evidence,'$.source_revision')=?3 AND json_extract(e.evidence,'$.nature')='hypothesis'
+                    AND json_extract(e.evidence,'$.delivery_ref') IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM learning_evidence n WHERE n.learning_workspace_id=?1
+                        AND json_extract(n.evidence,'$.supersedes')=e.evidence_id)
+            ) SELECT f.target FROM matches m JOIN understanding_focus f ON f.learning_workspace_id=?1 AND f.focus_ref=m.focus
+            WHERE m.hits>0 GROUP BY f.focus_ref ORDER BY max(m.hits) DESC,max(m.seq) DESC").map_err(storage)?;
+            let mut rows = query.query(params![self.workspace_scope,binding.source_id,binding.source_revision,
+                serde_json::to_string(terms).map_err(storage)?]).map_err(storage)?;
+            while let Some(row) = rows.next().map_err(storage)? {
+                let target = serde_json::from_str(&row.get::<_,String>(0).map_err(storage)?).map_err(storage)?;
+                if !selected || in_selection(&target) { found.push(target); }
+                if found.len() == LIMIT { break; }
+            }
+        }
+        if selected && found.is_empty() {
+            // Consume the scoped focus index lazily. This also supports multi-leaf
+            // ranges whose endpoints lie outside the reader's selection.
+            let mut query = self.connection.prepare("SELECT target FROM understanding_focus
+                WHERE learning_workspace_id=?1 AND source_id=?2 AND source_revision=?3 ORDER BY rowid DESC").map_err(storage)?;
+            let mut rows = query.query(params![self.workspace_scope,binding.source_id,binding.source_revision]).map_err(storage)?;
+            while let Some(row) = rows.next().map_err(storage)? {
+                let target = serde_json::from_str(&row.get::<_,String>(0).map_err(storage)?).map_err(storage)?;
+                if in_selection(&target) { found.push(target); }
+                if found.len() == LIMIT { break; }
+            }
+        }
+        Ok(found)
+    }
+
     /// Stable relationship IDs carry across revisions of the same private design only.
     /// Relevant older understanding is fetched before the recency limit is applied.
     pub fn current_design_interpretations(&self, session: &str, source: &str, revision: &str, design_ref: Option<&str>, blocks: &[String], limit: u32) -> Result<Vec<(u64, LearningEvidence)>, ToolError> {

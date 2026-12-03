@@ -26,14 +26,6 @@ pub(crate) fn unavailable() -> ToolError {
     user_storage_paths::error("INTERACTION_UNAVAILABLE", "unavailable", "此阅读操作暂不可用，请继续使用输入框提问")
 }
 
-fn local_normalized(input: &Value) -> Result<Value, ToolError> {
-    let mut normalized = run_input::normalize("local", input)?;
-    if input["entry_action"] == "explain_back" && input["local_agent_id"].is_string() {
-        normalized["local_agent_id"] = input["local_agent_id"].clone();
-    }
-    Ok(normalized)
-}
-
 /// Read the original accepted identity before inspecting the current head or
 /// source. A pending/failed operation is returned, never executed a second time.
 pub(crate) fn local_repeat(state: &mut AppState, body: &str) -> Result<Option<Reply>, Reply> {
@@ -41,7 +33,7 @@ pub(crate) fn local_repeat(state: &mut AppState, body: &str) -> Result<Option<Re
     InteractionInput::parse(&input).map_err(|e|err_reply(&e))?;
     let Some(key) = input["client_request_id"].as_str() else { return Ok(None); };
     crate::board_delivery::repair(&mut state.user, &crate::service_error::now().to_string()).map_err(|e| err_reply(&e))?;
-    let normalized = local_normalized(&input).map_err(|e|err_reply(&e))?;
+    let normalized = run_input::normalize("local", &input).map_err(|e|err_reply(&e))?;
     for session in &state.user.agent_history.sessions {
         for turn in &session.turns {
             if let Some(old) = turn.domain.local_action.as_ref().filter(|a|a.client_request_id == key) {
@@ -158,7 +150,7 @@ pub(crate) fn local_domain_for_request(state: &AppState, input: &Value, action: 
     Ok(session_event::TurnDomain { interaction:action.cloned(),
         teach_back_attempts: explanation::attempt(input)?.into_iter().collect(),
         teach_back_history_len: (input["entry_action"] == "explain_back").then_some(session.messages.len()),
-        local_action:Some(session_event::LocalActionInput { client_request_id:key.into(),normalized:local_normalized(input)? }),
+        local_action:Some(session_event::LocalActionInput { client_request_id:key.into(),normalized:run_input::normalize("local", input)? }),
         scene:Some(session_event::ReadingScene::capture(&state.workspace)),..Default::default() })
 }
 
@@ -436,6 +428,13 @@ impl InteractionInput {
     }
     /// Preserves original strings. Normalization must not erase payload differences.
     pub(crate) fn parse(input: &Value) -> Result<Self, ToolError> {
+        match &input["local_agent_id"] {
+            Value::Null => {}
+            Value::String(id) if id.trim().is_empty() => {}
+            Value::String(_) => return Err(user_storage_paths::error("LOCAL_AGENT_RETIRED", "validation",
+                "书内 Agent 选择已停用。请打开「设置 → AI 模型」（/api/model-settings）连接模型，然后移除 local_agent_id 再提问。")),
+            _ => return Err(invalid("local_agent_id 应为字符串或 null")),
+        }
         let present = |key: &str| input.get(key).is_some_and(|v| !v.is_null());
         let parse = |key: &str| input.get(key).cloned().unwrap_or(Value::Null);
         let action: Option<EntryAction> = serde_json::from_value(parse("entry_action"))

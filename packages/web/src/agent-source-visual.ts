@@ -58,13 +58,16 @@ if (new URLSearchParams(window.location.search).get("standalone") === "1") {
 }
 
 const outcome: OuterOutcome = {
-  answer: "剪接调控会改变心肌细胞的转录本构成，并影响疾病相关通路。不同实验队列提供了相互补充的证据。",
+  answer: "剪接调控会改变心肌细胞的转录本构成，并影响疾病相关通路。\n\n不同实验队列提供了相互补充的证据。",
   answer_view: {
     parts: [
-      { kind: "markdown", text: "剪接调控会改变心肌细胞的转录本构成，并影响疾病相关通路。" },
+      { kind: "markdown", text: "剪接调控会改变心肌细胞的转录本构成<sup>" },
       { kind: "sources", source_ref_ids: ["source_ref_methods"] },
-      { kind: "markdown", text: "不同实验队列提供了相互补充的证据。" },
+      { kind: "markdown", text: "</sup>，并影响疾病相关通路。\n\n不同实验队列（" },
+      { kind: "sources", source_ref_ids: ["source_ref_results"] },
+      { kind: "markdown", text: "）提供了相互补充的证据 (" },
       { kind: "sources", source_ref_ids: ["source_ref_results", "source_ref_cohort"] },
+      { kind: "markdown", text: ")。" },
     ],
     sources: [
       { source_ref_id: "source_ref_methods", label: "正文 · Materials and Methods" },

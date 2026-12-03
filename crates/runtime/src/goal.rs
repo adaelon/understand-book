@@ -154,6 +154,15 @@ fn explicit_text_only(request: &str) -> bool {
 }
 
 impl ResidentGoal {
+    /// A card can refer to a completed answer while opening a fresh text question.
+    /// Its related_goal_id records provenance; work belongs to the current goal.
+    pub(crate) fn needs_work_context(&self) -> bool {
+        self.status == GoalStatus::Open && (self.revision > 1 || self.user_message_refs.len() > 1
+            || self.working != GoalWorkingState::default() || !self.result_refs.is_empty()
+            || self.requirements.len() > 1
+            || self.requirements.iter().any(|r| r.verification != GoalVerification::Content))
+    }
+
     /// Record the reader's explicit output selection, independently of wording.
     pub fn require_presentation(&mut self, turn_id: &str) {
         let already_required = self.requirements.iter().any(|r| r.verification == GoalVerification::PresentationDelivery);

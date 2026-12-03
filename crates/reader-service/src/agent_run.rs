@@ -35,7 +35,7 @@ pub(crate) struct RuntimeStatePort<'a, P> {
     pub port: &'a P,
     pub turn_ref: &'a AgentTurnRef,
     pub scope: &'a crate::run_scope::RunScope,
-    pub previewed: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    pub previewed: std::collections::HashMap<String, crate::presentation_author::CandidatePreviews>,
     pub animations: std::collections::HashMap<String, crate::presentation_animation::RenderedAnimation>,
     pub plots: std::collections::HashMap<String, crate::presentation_plot::PlotAsset>,
 }
@@ -509,7 +509,7 @@ fn execute_observed(
     cancellation: CancellationToken,
     stream: Option<&Arc<RunStream>>,
     observability: Option<&Arc<crate::observability::ObservabilityRuntime>>,
-    external: Option<&crate::local_agent_turn::Selection>,
+    local_profile: Option<&std::path::Path>,
 ) -> ExecutionReport {
     let observation_run = observability.and_then(|runtime| {
         runtime.start_run_with_input(prepared.scope.book_id(), &prepared.turn_ref.session_id,
@@ -532,10 +532,7 @@ fn execute_observed(
             port.with_app(|state| crate::teaching_coach::prepare_execution(&state.user,
                 prepared.scope.learning_workspace_id.as_deref(), &prepared.turn_ref))?;
             context.cancellation.check()?;
-            if let Some(selected) = external {
-                return selected.run(port, prepared, context);
-            }
-            run_precommitted_agent_chat(port, adapter, prepared, context)
+            run_precommitted_agent_chat(port, adapter, prepared, context, local_profile)
         },
     );
     let observation_outcome = result.as_ref().ok().cloned();
@@ -710,7 +707,6 @@ struct ReservedLocalRun {
     prepared: PreparedAgentChat,
     cancellation: CancellationToken,
     stream: Arc<RunStream>,
-    external: Option<crate::local_agent_turn::Selection>,
 }
 #[derive(Default)]
 struct Slot {
@@ -762,10 +758,9 @@ impl RunCoordinator {
             return Err(Reply { status: 409, body: json!({ "error_code": "AGENT_RUN_BUSY", "category": "conflict",
                 "message": "A Resident run or context transition is active", "turn_id": slot.active.as_ref().map(|r| &r.turn_ref.turn_id) }).to_string() });
         }
-        let external = crate::local_agent_turn::select(self.local_profile.as_deref(), &self.state, body)?;
         let prepared = self
             .state
-            .with_app(|state| prepare_agent_chat_with_selection(state, body, now, external.as_ref().map(|s| s.identity())))?;
+            .with_app(|state| prepare_agent_chat(state, body, now))?;
         let cancellation = CancellationToken::with_host_stop(self.host_stop.clone());
         let stream = RunStream::new(RunDescriptor {
             book_id: prepared.scope.book_id().to_owned(),
@@ -779,7 +774,7 @@ impl RunCoordinator {
             cancellation: cancellation.clone(),
             stream: stream.clone(),
         });
-        Ok(ReservedLocalRun { prepared, cancellation, stream, external })
+        Ok(ReservedLocalRun { prepared, cancellation, stream })
     }
     fn execute(
         &self,
@@ -787,8 +782,8 @@ impl RunCoordinator {
         adapter: &dyn ModelAdapter,
         on_exit: impl FnOnce(),
     ) -> Reply {
-        let ReservedLocalRun { prepared, cancellation, stream, external } = run;
-        let _running = RunGuard(self);
+        let ReservedLocalRun { prepared, cancellation, stream } = run;
+        let running = RunGuard(self);
         let descriptor = stream.snapshot().descriptor;
         let original_book = prepared.scope.book.clone();
         let result = execute_observed(
@@ -798,7 +793,7 @@ impl RunCoordinator {
             cancellation,
             Some(&stream),
             Some(&self.observability),
-            external.as_ref(),
+            self.local_profile.as_deref(),
         );
         self.state.with_app(|state| {
             if let Some(turn) = state.user.agent_history.sessions.iter().find(|session| session.id == descriptor.session_id)
@@ -821,7 +816,12 @@ impl RunCoordinator {
                     .and_then(|s| s.turns.iter().find(|t| t.turn_id == descriptor.turn_id))
                     .map(|turn| json!(scoped_turn_view(original_book.as_deref(), turn)))
             });
+            // A client may submit the linked production run as soon as it
+            // receives the terminal event. Release this run's slot first.
+            on_exit();
+            drop(running);
             stream.finish(view, None);
+            return result.reply;
         }
         on_exit();
         result.reply

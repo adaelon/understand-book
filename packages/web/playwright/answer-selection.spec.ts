@@ -116,10 +116,10 @@ test('a selection across a source citation saves the continuous answer text with
   await page.locator('.transcript').evaluate(el => { el.scrollTop = el.scrollHeight; });
   const before = await geometry(page);
   await page.locator('.answer-markdown').evaluate(root => {
-    const paragraphs = root.querySelectorAll('p');
+    const cited = root.querySelector('p > .agent-source-button')!.parentElement!;
     const range = document.createRange();
-    range.setStart(paragraphs[paragraphs.length - 3].firstChild!, 0);
-    range.setEnd(paragraphs[paragraphs.length - 1].firstChild!, 5);
+    range.setStart(cited.firstChild!, 0);
+    range.setEnd(cited.nextElementSibling!.firstChild!, 5);
     const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
     document.dispatchEvent(new Event('selectionchange'));
   });

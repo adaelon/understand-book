@@ -23,7 +23,7 @@ pub fn run(
     saved_checkpoint: Option<CompactionCheckpoint>,
     sink: &mut dyn CompactionCheckpointSink,
 ) -> Result<OuterOutcome, ToolError> {
-    let notes = crate::personal_notes::context(state, &mut context.personal_note_reads, question)?;
+    let notes = crate::personal_notes::context(state, &mut context.personal_note_reads, question, None)?;
     let fragment=Message::system(format!("This is a personal learning conversation with no Book or Reader scene. Respond to the user's actual thoughts; compare conditions, offer examples or questions when helpful. No material, LID, source evidence or mastery assessment is available merely because a note names it. Use the same Resident Goal and current request. Do not require a learning goal or a formal test. For a requested rewrite or synthesis, return a clearly identified draft for the user to adopt; never change their notes automatically.\n{}\n{}\npersonal_notes.v1\n{}",crate::personal_notes::POLICY,crate::goal::PLANNED_WORK_GUIDANCE,notes));
     let registry = crate::orchestrator::resident_tool_registry();
     let tools: Vec<_> = registry

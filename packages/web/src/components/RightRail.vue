@@ -12,13 +12,12 @@ const shareHighlight = inject(shareHighlightKey, null);
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComputedRef } from "vue";
 const thoughtCaptureError=ref('');
 async function rememberUserThought(turnId:string) {try {thoughtCaptureError.value='';await captureUserThought(props.activeChatSessionId,turnId);} catch(error) {thoughtCaptureError.value=(error as Error).message;}}
-import { ArrowRight, ArrowUp, ChevronDown, ChevronLeft, ChevronUp, CircleHelp, ExternalLink, GitFork, Link2, Link2Off, Maximize2, Minimize2, Plus, Presentation, SlidersHorizontal, Square, Undo2, X } from "@lucide/vue";
+import { ArrowRight, ArrowUp, BookOpen, ChevronDown, ChevronLeft, ChevronUp, CircleHelp, ExternalLink, GitFork, Link2, Link2Off, Maximize2, Minimize2, Plus, Presentation, SlidersHorizontal, Square, Undo2, X } from "@lucide/vue";
 import MobileLearningSheet from './MobileLearningSheet.vue';
 import FollowUpPathPanel from './FollowUpPathPanel.vue';
 import type { FollowUpAnchor, FollowUpNode, FollowUpOrigin, FollowUpStart } from '../follow-up-conversations';
 import { answerFollowUpAnchor, answerFollowUpRange, markAnswerFollowUps, type AnswerFollowUpMark } from '../answer-follow-up-anchor';
 import QuestionImageInput from './QuestionImageInput.vue';
-import AgentPermission from './AgentPermission.vue';
 import VoiceInput from './VoiceInput.vue';
 import { questionImageUrl } from '../question-image';
 import type { VideoQuestionImage } from '../../../core/src/generated/VideoQuestionImage';
@@ -64,11 +63,11 @@ import type { TutorContinuationView } from '../generated/TutorContinuationView';
 import NoteDetail from "./NoteDetail.vue";
 import AgentPresentation from "./AgentPresentation.vue";
 import { sourceChipLabel } from "../source-chip.js";
-import { answerDisplayParts, type AnswerDisplayPart } from "../answer-markdown";
+import { answerDisplayParts, answerSourceIds, unplacedAnswerSourceIds, type AnswerDisplayPart } from "../answer-markdown";
 import BoardSourcePreview from './BoardSourcePreview.vue';
 import type { SourceWindowLoader } from '../api';
 import PresentationSceneCard from './PresentationSceneCard.vue';
-import { presentationKey, type PresentationWorkspace } from '../presentation-workspace';
+import { deliveredPage, presentationKey, type PresentationWorkspace } from '../presentation-workspace';
 import type { PresentationFollowUp } from '../generated/PresentationFollowUp';
 import type { PresentationRef } from '../generated/PresentationRef';
 import type { BoardFollowUp } from '../generated/BoardFollowUp';
@@ -85,11 +84,12 @@ type ContextTab = "agent" | "artifacts" | "profile" | "formula" | "notes";
 type AskDraft = AskQuote;
 type DisplayQuestionQuote = AskDraft | AgentQuestionQuoteView;
 interface ChatTurn {
+  presentationSourceTurnId?: string;
+  canMakePresentation?: boolean;
   canExplainBack?: boolean;
   teachBack?: TeachBackAttempt;
   localAgentName?: string;
   localAgentId?: string;
-  localAgentUnavailable?: boolean;
   noteReferences?: import("../generated/NoteRef").NoteRef[];
   musicQuestion?: import('../music-api').MusicQuestionContext | null;
   videoQuestion?: import("../../../core/src/generated/VideoQuestionContext").VideoQuestionContext | null;
@@ -175,6 +175,7 @@ const props = withDefaults(defineProps<{
   runConnection?: string;
   canStop?: boolean;
   stopping?: boolean;
+  localPresentationAvailable?: boolean;
   unquotedNotePlacementAvailable?: boolean;
   notePlacementSurface?: "markdown" | "pdf";
   noteSourceFingerprint?: string | null;
@@ -221,7 +222,7 @@ const props = withDefaults(defineProps<{
   workspaceNotesAvailable?: boolean;
   workspaceNoteQuestionActive?: boolean;
   workspaceNoteImporting?: boolean;
-}>(), { companionVisible: true });
+}>(), { companionVisible: true, localPresentationAvailable: true });
 const emit = defineEmits<{
   (e: 'follow-up-start', start: FollowUpStart): void;
   (e: 'follow-up-enter', id: string): void;
@@ -249,6 +250,8 @@ const emit = defineEmits<{
   (e: 'continue-answer', turnId: string): void;
   (e: 'explain-answer', turnId: string): void;
   (e: 'cancel-explain-answer'): void;
+  (e: 'make-answer-presentation', turnId: string): void;
+  (e: 'configure-model'): void;
   (e: 'closed-book-answer', turnId: string): void;
   (e: 'retry-explain-answer', turn: ChatTurn): void;
   (e: 'comparison-response', response: ComparisonResponse): void;
@@ -292,7 +295,6 @@ const emit = defineEmits<{
   (e: "agent-source-will-open", source: { turnId: string; sourceRefId: string }): void;
   (e: "agent-source-opened", evidence?: import('../api').SourceOpenView['evidence_range']): void;
   (e: "original-selection", ranges: import('../api').EvidenceRange[]): void;
-  (e: "failed-agent-settings", id?: string): void;
   (e: "refresh-artifacts"): void;
   (e: "open-artifacts"): void;
   (e: "artifact-cited", artifactId: string): void;
@@ -301,7 +303,25 @@ const emit = defineEmits<{
 const activeTab = ref<ContextTab>("agent");
 const workspace = defineModel<PresentationWorkspace | null>('presentationWorkspace', { default: null });
 const presentationRequested = defineModel<boolean>('presentationRequested', { default: false });
-const presentationUnavailable = computed(() => network.value.identity?.capabilities?.presentation.authoring === false);
+const presentationUnavailable = computed(() => !props.localPresentationAvailable || network.value.identity?.capabilities?.presentation.authoring === false);
+const presentationHint = () => uiText('先读讲解，再动手比较变化。演示页现场制作，需稍等。');
+const pageForAnswer = computed(() => new Map(props.chat.filter(turn => turn.presentationSourceTurnId)
+  .map(turn => [turn.presentationSourceTurnId!, turn] as const)));
+const deliveredPages = computed(() => {
+  const pages = new Map<string, { turnId: string; reference: PresentationRef }>();
+  for (const turn of props.chat) {
+    if (!turn.presentationSourceTurnId || !turn.turnId) continue;
+    const reference = deliveredPage(turn);
+    if (reference) pages.set(turn.presentationSourceTurnId, { turnId: turn.turnId, reference });
+  }
+  return pages;
+});
+function canMakePage(turn: ChatTurn) {
+  if (!turn.canMakePresentation || !turn.turnId || turn.outcome?.answer_view?.parts.some(part => part.kind === 'presentation')) return false;
+  const page = pageForAnswer.value.get(turn.turnId);
+  return !page || (!page.pending && !deliveredPage(page));
+}
+const stopLabel = computed(() => props.stopping ? uiText('正在停止') : props.chat.some(turn => turn.pending && turn.presentationSourceTurnId) ? uiText('停止制作演示页') : uiText('停止'));
 watch(presentationUnavailable, unavailable => { if (unavailable) presentationRequested.value = false; }, { immediate: true });
 const workspaceVisible = computed(() => !!workspace.value && !workspace.value.suspended);
 const conversationMedia = window.matchMedia('(min-width: 1280px)');
@@ -966,11 +986,23 @@ async function scrollTranscriptToLatest() {
   await nextTick();
   const el = transcriptRef.value;
   if (!el || !followTranscript.value) return;
+let anchoredPresentationSource: string | null = null;
   const latest = props.chat.at(-1);
   if (latest?.turnId && comparisonPart(latest)) {
     const card = el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(latest.turnId)}"] .teach-back-comparison`);
     if (card) { el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top; return; }
   }
+  if (latest?.pending && latest.presentationSourceTurnId) {
+    if (anchoredPresentationSource === latest.presentationSourceTurnId) return;
+    const answer = el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(latest.presentationSourceTurnId)}"] .ans-text`);
+    if (answer) {
+      anchoredPresentationSource = latest.presentationSourceTurnId;
+      followTranscript.value = false;
+      answer.scrollIntoView({ block: 'start' });
+    }
+    return;
+  }
+  anchoredPresentationSource = null;
   el.scrollTop = el.scrollHeight;
 }
 watch(() => props.activeChatSessionId, () => {
@@ -978,6 +1010,7 @@ watch(() => props.activeChatSessionId, () => {
   void scrollTranscriptToLatest();
 });
 watch(
+  anchoredPresentationSource = null;
   () => {
     const last = props.chat[props.chat.length - 1];
     return [
@@ -1067,12 +1100,20 @@ function socraticTarget(turn: ChatTurn, prompt: string) {
   if (!turn.turnId || !turn.outcome?.answer_view?.parts.some(part => part.kind === 'socratic_question' && part.text === prompt)) return;
   return answerRoots.get(turn.turnId)?.querySelector<HTMLElement>('.socratic-question') ?? undefined;
 }
-const answerDisplayCache = new WeakMap<ChatTurn, { answer: ComputedRef<AnswerDisplayPart[]>; draft: ComputedRef<AnswerDisplayPart[]> }>();
-function turnDisplayParts(turn: ChatTurn, draft = false): AnswerDisplayPart[] {
+type ChatDisplayPart = AnswerDisplayPart | { kind: 'book_sources'; ids: string[] };
+const answerDisplayCache = new WeakMap<ChatTurn, { answer: ComputedRef<ChatDisplayPart[]>; draft: ComputedRef<AnswerDisplayPart[]> }>();
+function turnDisplayParts(turn: ChatTurn, draft = false): ChatDisplayPart[] {
   let cached = answerDisplayCache.get(turn);
   if (!cached) {
-    const rendered = computed(() => turn.outcome
-      ? answerDisplayParts(answerParts(turn.outcome), turn.outcome.answer_view?.sources ?? [], false, !!turn.turnId, props.renderMarkdown) : []);
+    const rendered = computed<ChatDisplayPart[]>(() => {
+      if (!turn.outcome) return [];
+      const parts = answerParts(turn.outcome);
+      const sources = turn.outcome.answer_view?.sources ?? [];
+      const display: ChatDisplayPart[] = answerDisplayParts(parts, sources, { canOpen: !!turn.turnId, render: props.renderMarkdown });
+      const ids = unplacedAnswerSourceIds(parts, sources);
+      if (ids.length) display.push({ kind: 'book_sources', ids });
+      return display;
+    });
     cached = {
       answer: computed(() => {
         const parts = rendered.value;
@@ -1081,7 +1122,7 @@ function turnDisplayParts(turn: ChatTurn, draft = false): AnswerDisplayPart[] {
         return parts.map(part => part.kind === 'html' ? {...part, html:markAnswerFollowUps(part,marks)} : part);
       }),
       draft: computed(() => turn.draft?.view
-        ? answerDisplayParts(turn.draft.view.parts, turn.draft.view.sources, true, true, props.renderMarkdown) : []),
+        ? answerDisplayParts(turn.draft.view.parts, turn.draft.view.sources, { draft: true, render: props.renderMarkdown }) : []),
     };
     answerDisplayCache.set(turn, cached);
   }
@@ -1112,12 +1153,10 @@ function onAnswerSourceClick(turn: ChatTurn, parts: AgentAnswerPart[], event: Mo
     }
     return;
   }
-  const button = target.closest<HTMLButtonElement>("button[data-answer-source-index]");
+  const button = target.closest<HTMLButtonElement>("button[data-answer-source-indices]");
   if (!button || !(event.currentTarget as Element).contains(button)) return;
-  const part = parts[Number(button.dataset.answerSourceIndex)];
-  if (part?.kind !== "sources") return;
   event.stopPropagation();
-  void openAgentSources(turn, part.source_ref_ids, { currentTarget: button });
+  void openAgentSources(turn, answerSourceIds(parts, button.dataset.answerSourceIndices!), { currentTarget: button });
 }
 
 function closeAgentSourcePopup() {
@@ -1627,7 +1666,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
       <div v-if="$slots['learning-details']" class="workspace-learning-details"><slot name="learning-details" /></div>
       <label class="workspace-split">{{ uiText('演示宽度') }} <input v-model="split" type="range" min="40" max="72" :aria-label="uiText('演示宽度')" /></label>
       <button class="discussion-toggle" type="button" :aria-expanded="discussionOpen" @click="discussionOpen = !discussionOpen"><span class="discussion-indicator" aria-hidden="true"></span>{{ discussionOpen ? uiText('收起讨论') : uiText('展开讨论') }}<ChevronDown :size="14" aria-hidden="true" /></button>
-      <button v-if="stopAvailable" type="button" class="stop-work-button" :disabled="stopping" @click="stopAgent"><Square :size="12" fill="currentColor" aria-hidden="true" />{{ stopping ? uiText('正在停止') : uiText('停止') }}</button>
+      <button v-if="stopAvailable" type="button" class="stop-work-button" :disabled="stopping" @click="stopAgent"><Square :size="12" fill="currentColor" aria-hidden="true" />{{ stopLabel }}</button>
     </div>
     <div v-if="!workspaceVisible" class="rail-toolbar agent-head" data-tour="reader-agent">
       <div v-show="mobileConversation" class="mobile-conversation-header">
@@ -1692,7 +1731,6 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
 
     <MobileLearningSheet :open="useLearningSheet && mobileToolsOpen" :title="mobileConversation ? uiText('学习与会话') : uiText('学习设置')" @close="mobileToolsOpen = false">
       <div ref="mobileGoalHost" @click.capture="leaveMobileGoalTools" />
-      <div v-if="!mobileConversation" class="mobile-tool-section"><p>{{uiText('学习记录')}}</p><div ref="recordsSheetHost" @click.capture="mobileToolsOpen=false"/></div>
       <div class="mobile-tool-section"><p>{{ uiText('学习方式') }}</p><div ref="mobileTeachingHost" /></div>
       <nav v-show="!workspaceVisible" class="mobile-tool-section" :aria-label="uiText('本书会话')"><p>{{ uiText('会话') }}</p><div ref="mobileSessionHost" /></nav>
       <nav v-if="!workspaceVisible" class="mobile-tool-section mobile-tool-links" :aria-label="musicMode ? uiText('伴听工具') : uiText('阅读工具')">
@@ -1789,8 +1827,14 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
           <p v-if="turn.musicQuestion" class="turn-video-context">{{ uiText('音乐问题 ·') }} {{ videoTime(turn.musicQuestion.audio.start_ms) }}–{{ videoTime(turn.musicQuestion.audio.end_ms) }}<span v-if="turn.musicQuestion.occurrence_id"> {{ uiText('· 当前演奏片段') }}</span></p>
           <p v-if="turn.videoQuestion" class="turn-video-context">{{ uiText('视频问题 ·') }} {{ videoTime(turn.videoQuestion.frame.actual_pts_ms) }}{{ turn.videoQuestion.region ? uiText(' · 已选区域') : '' }}<span v-if="turn.videoQuestion.range"> {{ uiText('· 时间范围') }} {{ videoTime(turn.videoQuestion.range.start_ms) }}–{{ videoTime(turn.videoQuestion.range.end_ms) }}</span></p>
           <details v-if="turn.musicQuestion?.image || turn.videoQuestion?.image" class="turn-question-image"><summary><img :src="questionImageUrl((turn.musicQuestion?.image || turn.videoQuestion?.image)!)" :alt="uiText('本次提问图片')" />{{ uiText('查看提问图片') }}</summary><img :src="questionImageUrl((turn.musicQuestion?.image || turn.videoQuestion?.image)!)" :alt="uiText('本次提问图片放大预览')" /></details>
-          <MessageThoughts v-if="turn.turnId && !turn.pending" :session-id="props.activeChatSessionId" :turn-id="turn.turnId" role="user" :text="turn.user"><p class="u-msg">{{ turn.user }}</p></MessageThoughts><p v-else class="u-msg">{{ turn.user }}</p>
-          <button v-if="turn.turnId && !turn.pending && turn.user.trim()" class="quiet" @click="rememberUserThought(turn.turnId)">{{ uiText('留为我的想法') }}</button>
+          <div v-if="turn.presentationSourceTurnId" class="presentation-stage">
+            <p v-if="turn.pending" role="status">{{ uiText('正文已保存，正在制作演示页') }}</p>
+            <p v-else-if="turn.runStatus === uiText('已停止')" role="status">{{ uiText('演示页制作已停止') }}</p>
+            <p v-else-if="!deliveredPage(turn)" role="status">{{ uiText('演示页制作未完成') }}</p>
+            <button type="button" class="quiet" @click="scrollToTurn(turn.presentationSourceTurnId)">{{ uiText('回到讲解正文') }}</button>
+          </div>
+          <MessageThoughts v-else-if="turn.turnId && !turn.pending" :session-id="props.activeChatSessionId" :turn-id="turn.turnId" role="user" :text="turn.user"><p class="u-msg">{{ turn.user }}</p></MessageThoughts><p v-else class="u-msg">{{ turn.user }}</p>
+          <button v-if="!turn.presentationSourceTurnId && turn.turnId && !turn.pending && turn.user.trim()" class="quiet" @click="rememberUserThought(turn.turnId)">{{ uiText('留为我的想法') }}</button>
           <div v-if="turn.noteReferences?.length && !turn.pending" class="turn-note-links"><span>这次用到的想法</span><button v-for="(reference,index) in turn.noteReferences" :key="`${reference.note_id}:${reference.revision}`" @click="openPersonalNotes(reference)">想法 {{index+1}} · 第 {{reference.revision}} 版</button><button v-if="turn.turnId" @click="emit('continue-personal-note',turn.turnId,turn.noteReferences[0]!)">围绕这些想法补充</button></div>
           <p v-if="thoughtCaptureError" role="alert">{{ thoughtCaptureError }}</p>
           <button v-if="turn.boardFollowUp" type="button" class="board-location board-question-link"
@@ -1801,13 +1845,9 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
           <p v-if="turn.localAgentName" class="turn-agent-name">{{ uiText('本轮 Agent') }} · {{ turn.localAgentName }}</p>
           <AgentActivities v-if="turn.activities?.length" :activities="turn.activities" :active="turn.pending"
             :status-text="teachBackInProgress(turn) ? turn.runStatus : undefined" />
-          <template v-if="!network.enabled && turn.pending && turn.turnId">
-            <AgentPermission v-for="step in turn.activities?.filter(activity => activity.name === 'acp.permission' && activity.status === 'running')"
-              :key="step.step_id" :turn-id="turn.turnId" />
-          </template>
           <div v-if="(turn.runStatus && !teachBackInProgress(turn) && !(turn.runStatus === uiText('运行已结束') && comparisonPart(turn))) || (turn.pending && stopAvailable)" class="run-progress-footer">
             <p v-if="turn.runStatus && !teachBackInProgress(turn) && (turn.runStatus !== uiText('正在运行') || !turn.activities?.length)" class="run-status" role="status">{{ turn.runStatus }}</p>
-            <button v-if="turn.pending && stopAvailable" type="button" class="stop-work-button" :disabled="stopping" @click="stopAgent"><Square :size="12" fill="currentColor" aria-hidden="true" />{{ stopping ? uiText('正在停止') : uiText('停止') }}</button>
+            <button v-if="turn.pending && stopAvailable" type="button" class="stop-work-button" :disabled="stopping" @click="stopAgent"><Square :size="12" fill="currentColor" aria-hidden="true" />{{ stopLabel }}</button>
           </div>
           <p v-if="turn.pending && !turn.runStatus && !turn.activities?.length" class="pending">{{ uiText('正在接收运行...') }}</p>
           <YeyeMascot v-if="wideConversation && turn.pending && props.waitingTurnId === turn.turnId && !turn.draft?.view && !turn.error"
@@ -1828,11 +1868,9 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
           </div>
           <div v-else-if="!turn.pending && turn.error" class="failed-question" role="status">
             <p class="incomplete">{{ turn.error }}</p>
-            <button v-if="turn.localAgentUnavailable && $slots['agent-picker']" type="button" class="retry-question"
-              :disabled="runActive" @click="emit('failed-agent-settings', turn.localAgentId)">{{ turn.localAgentId ? uiText('检查本轮 Agent 连接') : uiText('管理我的 Agent…') }}</button>
-            <button v-if="turn.teachBack?.answerTurnId && turn === chat.at(-1) && !turn.submissionUnknown && explainBackAvailable" type="button" class="retry-question"
+            <button v-if="!turn.localAgentId && turn.teachBack?.answerTurnId && turn === chat.at(-1) && !turn.submissionUnknown && explainBackAvailable" type="button" class="retry-question"
               :disabled="runActive || historyLoading || !!historyError" @click="emit('retry-explain-answer', turn)">{{ uiText('重试这次解释') }}</button>
-            <button v-else-if="!turn.teachBack && !turn.submissionUnknown && !turn.boardFollowUp && !turn.presentationFollowUp && turn.user.trim()" type="button" class="retry-question"
+            <button v-else-if="!turn.presentationSourceTurnId && !turn.localAgentId && !turn.teachBack && !turn.submissionUnknown && !turn.boardFollowUp && !turn.presentationFollowUp && turn.user.trim()" type="button" class="retry-question"
               :disabled="sending || historyLoading || !!historyError || questionInputBlocked" @click="emit('edit-failed-question', turn)">{{ uiText('编辑后重试') }}</button>
           </div>
           <div v-if="turn.boardCommits?.length" class="board-committed-parts" :aria-label="uiText('已保存的讲解')">
@@ -1885,6 +1923,11 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
                   @source="(id, anchor) => openAgentSources(turn, [id], { currentTarget: anchor })" />
                 </template>
               </template>
+                <div v-else-if="part.kind === 'book_sources'" class="answer-book-sources" data-reader-selection-ignore>
+                  <button type="button" class="agent-source-button" :disabled="!turn.turnId" @click.stop="openAgentSources(turn, part.ids, $event)">
+                    <BookOpen :size="14" aria-hidden="true" />{{ uiText('查阅原文') }}
+                  </button>
+                </div>
             </div>
             <p v-else class="ans-text">{{ uiText('暂无回答。') }}</p>
             </MessageThoughts>
@@ -1942,8 +1985,14 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
                 <template v-else>
                   <button v-if="props.isGoto(eff)" @click="emit('undo-effect', ti, ei, eff)">{{ uiText('返回原位置') }}</button>
                   <template v-else>
+            <button v-if="turn.turnId && pageForAnswer.get(turn.turnId)?.pending && pageForAnswer.get(turn.turnId)?.turnId" type="button" class="presentation-reference"
+              @click="scrollToTurn(pageForAnswer.get(turn.turnId)!.turnId!)">{{ uiText('查看演示页制作进度') }}</button>
+            <button v-if="turn.turnId && deliveredPages.has(turn.turnId)" type="button" class="presentation-reference"
+              @click="selectPresentation(deliveredPages.get(turn.turnId)!.turnId, deliveredPages.get(turn.turnId)!.reference)">{{ uiText('打开演示 · 版本') }} {{ deliveredPages.get(turn.turnId)!.reference.revision }}</button>
                     <button v-if="props.showEffectPrimary(eff)" @click="emit('keep-effect', ti, ei, eff)">
                       {{ props.effectPrimaryLabel(eff) }}
+              <button v-if="canMakePage(turn) && !presentationUnavailable" type="button" :disabled="runActive || historyLoading || !!historyError"
+                @click="emit('make-answer-presentation', turn.turnId!)">{{ uiText('根据这段讲解制作演示页') }}</button>
                     </button>
                     <button v-if="props.showEffectSecondary(eff)" class="undo" @click="emit('undo-effect', ti, ei, eff)">
                       {{ props.effectSecondaryLabel(eff) }}
@@ -2043,6 +2092,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
         </div>
         </Teleport>
         <div v-if="explainOrigin" class="teach-back-binding">
+        <slot name="model-connection" />
           <button type="button" class="teach-back-origin" @click="scrollToTurn(explainOrigin.turnId!)">
             <Link2 :size="14" aria-hidden="true" /><span>{{ uiText('正在解释这条回答') }} · {{ explainOrigin.user }}</span>
           </button>
@@ -2067,8 +2117,8 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
           <blockquote>{{ props.askDraft.quote }}</blockquote>
         </div>
         </div>
-        <div v-if="(composeTall || (runActive && $slots['agent-picker'])) && (!mobileConversation || mobileComposerVisible)" class="compose-caption">
-          <span>{{ runActive && $slots['agent-picker'] ? uiText('可以先写补充，本轮结束后发送。') : uiText('草稿会保留') }}</span>
+        <div v-if="(composeTall || runActive) && (!mobileConversation || mobileComposerVisible)" class="compose-caption">
+          <span>{{ runActive ? uiText('可以先写补充，本轮结束后发送。') : uiText('草稿会保留') }}</span>
           <button v-if="composeTall" type="button" :aria-label="uiText('收起输入')" @click="collapseAgentInput">{{ uiText('收起') }}</button>
         </div>
         <div v-show="!mobileConversation || mobileComposerVisible" class="agent-compose-row" :class="{ 'video-compose': imagesEnabled }">
@@ -2091,7 +2141,6 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
         />
         <InputSuggestionHint v-if="composerSuggestionVisible" id="reading-input-suggestion" class="reading-input-suggestion" @accept="acceptComposerSuggestion" />
         <div class="composer-controls">
-        <slot name="agent-picker" />
         <VoiceInput class="composer-voice" :scope="props.activeChatSessionId ?? ''" :disabled="activeTab !== 'agent' || props.companionVisible === false || (mobileConversation && !mobileComposerVisible) || props.questionInputBlocked || sending || canStop || stopping || historyLoading || !!historyError" @insert="insertVoice" @active="voiceActive = $event" @open-settings="emit('open-voice-settings')" />
         <div v-if="useLearningSheet && workspaceVisible" class="workspace-compose-actions">
           <button v-if="workspaceVisible" type="button" class="workspace-binding" :aria-pressed="sceneBound" :aria-label="noteFollowUp ? uiText('附上记录时的演示状态') : uiText('附上当前演示状态')" :title="sceneBound ? uiText('不附演示状态') : uiText('附上当前演示')" @click="sceneBound = !sceneBound">
@@ -2104,8 +2153,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
             @click="presentationRequested = !presentationRequested">
             <Presentation :size="16" aria-hidden="true" /><span>{{ uiText('演示页') }}</span><span class="presentation-switch-track" aria-hidden="true"><span /></span>
           </button>
-          <span v-if="!explainOrigin && presentationRequested" class="presentation-request-hint" role="status">{{ uiText('本次回答制作演示页') }}</span>
-          <span v-else-if="!explainOrigin && presentationUnavailable" class="presentation-request-hint">{{ uiText('演示制作暂不可用') }}</span>
+          <span v-if="!explainOrigin && presentationRequested" class="presentation-request-hint" role="status">{{ presentationHint() }}</span>
           <button v-if="imagesEnabled" type="button" class="attach-image" :aria-label="questionImage ? uiText('替换图片') : uiText('添加图片')" :title="uiText('添加图片，也可直接粘贴')" :disabled="imageLoading || sending || questionInputBlocked" @click="imageInput?.chooseFile()"><Plus :size="20" aria-hidden="true" /></button>
           <Teleport :to="videoContextHost || 'body'" :disabled="!videoContextHost">
           <div v-if="videoQuestion" class="video-binding" :aria-label="uiText('问题绑定位置')" :title="uiText('问题绑定 {0}{1}', [videoTime(videoQuestion.frame.actual_pts_ms), videoQuestion.region ? uiText(' · 已选区域') : ''])">
@@ -2118,7 +2166,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
             <Teleport :to="recordsToolsTarget || 'body'" :disabled="!recordsToolsTarget"><div v-if="$slots['learning-actions']" class="conversation-learning-actions" role="group" :aria-label="uiText('学习记录')"><slot v-if="!useLearningSheet" name="note-question" /><slot name="learning-actions" /></div></Teleport>
           </div>
         </div>
-        <button v-if="stopAvailable" type="button" class="stop-agent" :aria-label="stopping ? uiText('正在停止') : uiText('停止')" :title="stopping ? uiText('正在停止') : uiText('停止生成')" :disabled="stopping" @click="stopAgent"><span>{{ stopping ? uiText('正在停止') : uiText('停止') }}</span><Square :size="14" fill="currentColor" aria-hidden="true" /></button>
+        <button v-if="stopAvailable" type="button" class="stop-agent" :aria-label="stopLabel" :title="stopLabel" :disabled="stopping" @click="stopAgent"><span>{{ stopLabel }}</span><Square :size="14" fill="currentColor" aria-hidden="true" /></button>
         <button v-else type="button" class="send-agent" :aria-label="props.sending ? uiText('发送中') : uiText('发送')" :title="uiText('发送（Ctrl+Enter）')" :disabled="voiceActive || imageLoading || !!props.questionSendBlocked || props.sending || props.historyLoading || !!props.historyError || (!props.agentInput.trim() && !questionImage)" @click="submitMessage">
           <span>{{ props.sending ? uiText('发送中') : uiText('发送') }}</span>
           <ArrowUp :size="20" aria-hidden="true" />
@@ -2897,7 +2945,9 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
   border-color: #1764c0;
   background: rgba(33, 112, 214, 0.14);
 }
+.answer-book-sources { margin: 0.6rem 0; user-select: none; }
 .ans-text :deep(.agent-source-button span) {
+  user-select: none;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -3255,11 +3305,11 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
 .rail-toolbar.agent-head { flex: 0 0 auto; min-height: 52px; padding: 4px 12px; align-items: center; flex-wrap: nowrap; gap: 8px; border-bottom: 1px solid var(--hairline-soft); z-index: 6; }
 .rail-title { display: none; margin: 0; white-space: nowrap; }
 .right-rail.fullscreen .rail-title { display: flex; align-items: center; gap: 10px; font-weight: 600; }
-.rail-toolbar .context-tabs { display: flex; align-items: center; gap: 2px; padding: 0; border: 0; background: transparent; position: static; }
-.rail-toolbar .tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; min-height: 40px; white-space: nowrap; }
+.rail-toolbar .context-tabs { display: flex; align-items: center; gap: 2px; padding: 0; border: 0; background: transparent; position: static; min-width: 0; }
+.rail-toolbar .tab { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; min-height: 36px; white-space: nowrap; font-size: .82rem; }
 .context-tools, .chat-actions { position: relative; }
-.chat-actions { flex: 0 0 auto; flex-wrap: nowrap; align-items: center; margin-left: auto; gap: 4px; }
-.chat-menu-toggle, .context-menu-toggle { display: inline-flex; min-height: 40px; align-items: center; gap: 4px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--steel); font-size: .82rem; white-space: nowrap; }
+.chat-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; margin-left: auto; gap: 2px; }
+.chat-menu-toggle, .context-menu-toggle { display: inline-flex; min-height: 36px; align-items: center; gap: 3px; padding: 4px 7px; border: 0; border-radius: 6px; background: transparent; color: var(--steel); font-size: .8rem; white-space: nowrap; }
 .context-menu-toggle.active { background: var(--surface-soft); color: var(--ink); }
 .tool-attention { color: var(--brand-green-deep); font-size: .75rem; }
 .chat-actions .fullscreen-button { width: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; }

@@ -676,7 +676,7 @@ mod tests {
             name: "source.present".into(), description: String::new(), parameters: json!({}),
         }]);
         let policy = &modules.iter().find(|module| module.asset_id == "resident-agent.policy.source-delivery").unwrap().text;
-        assert!(policy.contains("Board replies are an exception"),
+        assert!(policy.contains("board source-citation contract for each substantive book claim and committed part"),
             "the general optional-citation default must not contradict the board requirement");
     }
 

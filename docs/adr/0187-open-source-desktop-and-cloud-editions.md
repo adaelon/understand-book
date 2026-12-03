@@ -26,6 +26,8 @@
 
 ## 与既有决策的关系
 
+2026-11-27 补记。标准书籍通过 Codex 构建插件发起，已登录宿主承担推理，Build Engine 组包并验收。本地与云端 Reader 消费同一产物合同下通过验收的完整书包。[ADR-0195](0195-argument-scoped-batched-extraction.md)
+
 - **部分修订 [ADR-0173](0173-cloud-learning-subscriptions-and-exam-sprints.md)**：其账号、套餐、云端数据与现有云服务客户端合同继续有效；“正式产品全部围绕云端、收缩完整本地核心交付”的定位由双发行取代。新本地应用独立于现有云客户端升级。
 - **落实 [ADR-0186](0186-multi-protocol-reader-model-providers.md) 的产品归属**：协议与能力解析属于公共核心，本地用户和云端管理员分别管理所属配置；九类协议及云端变体的原覆盖目标继续由模型接入方案维护。
 - **承接 [ADR-0068](0068-windows-desktop-reader-and-codex-plugin-distribution.md) 的正式安装形态**：复用用户级 Tauri/NSIS Setup 与桌面生命周期；公共安装资产与本地运行时装配进入开源发行，当前云客户端的登录和远程 Reader 装配仍归云端。插件准备继续沿现行插件合同独立管理。

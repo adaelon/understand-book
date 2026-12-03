@@ -34,10 +34,14 @@ fn exercise_with_review(state: &mut AppState, message: &str, decision: Value, re
             "active"
         );
     }
-    let mut samples = vec![call(
+    let mut samples = Vec::new();
+    if decision["action"] == "start" && run.tutor.as_ref().is_some_and(runtime::tutor::ordinary_observation) {
+        samples.push(call("tool.search", json!({"task":"tutor.step","required_capabilities":["memory_write"],"scope":"document","operation":"explain","effect_mode":"read_only","max_results":3})));
+    }
+    samples.push(call(
         "tutor.step",
         json!({"operation":"closed_book","closed_book":decision}),
-    )];
+    ));
     if let Some(v) = review {
         for step in v.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(&v)) {
             samples.push(answer(&step.to_string()));
@@ -171,13 +175,6 @@ fn closed_book_overview_without_authored_text_starts_and_requires_a_new_applicat
     let mut completion = json!({"action":"complete","text":"已完成","learner_quote":prior_answer,
         "provides_help":false,"reason":"答对了"});
     assert!(propose(&state, &echo.turn_ref, completion.clone()).is_err());
-    {
-        let port = agent_run::BorrowedAppPort(RefCell::new(&mut state));
-        let acp_prompt = crate::acp_teaching::prompt(&port, &echo).unwrap();
-        assert!(acp_prompt.contains(&format!("transfer_condition=\"{changed}\"")));
-        assert!(acp_prompt.contains(prior_answer));
-        assert!(crate::acp_teaching::answer(&port, &echo, &completion.to_string()).is_err());
-    }
     let neutral = propose(&state, &echo.turn_ref, json!({"action":"followup","text":"要靠人力划船。","followup_focus":"apply_case",
         "provides_help":false,"reason":"还只讲了列子"})).unwrap();
     let prompt = neutral["delivery_draft"]["text"].as_str().unwrap();
@@ -278,8 +275,11 @@ fn closed_book_echoing_an_authored_balloon_correction_cannot_complete() {
     assert_eq!(corrected["assisted"], true);
     let repeated = "这还是有所待。飞艇靠的是艇身外的气囊浮力，气囊一旦漏气，飞艇就动不了。";
     let echo = prepare_agent_chat(&mut state, &json!({"message":repeated}).to_string(), "now").unwrap_or_else(|e| panic!("{}", e.body));
-    let text = crate::acp_teaching::answer(&agent_run::BorrowedAppPort(RefCell::new(&mut state)), &echo,
-        &json!({"action":"complete","learner_quote":repeated,"text":"你能独立完成。","provides_help":false,"reason":"正确指出新的依赖"}).to_string()).unwrap();
+    let draft = crate::teaching::step(&state.private_context(), &echo.turn_ref, json!({
+        "operation":"closed_book", "closed_book":{"action":"complete","learner_quote":repeated,
+            "text":"你能独立完成。","provides_help":false,"reason":"正确指出新的依赖"}
+    }), &[], &[]).unwrap();
+    let text = draft["delivery_draft"]["text"].as_str().unwrap().to_owned();
     assert!(text.contains("刚才获得的帮助"));
     assert!(!text.contains("你能独立完成"));
     let mut acknowledged = outcome(None);

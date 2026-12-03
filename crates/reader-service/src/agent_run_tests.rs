@@ -188,7 +188,7 @@ impl Provider {
 
 fn observation_coach_response(request: &Value) -> Option<Value> {
     let messages = request["messages"].as_array()?;
-    if !messages.first()?["content"].as_str()?.starts_with("你整理 Understand Book 普通对话中已经发生的理解变化。") {
+    if !messages.first()?["content"].as_str()?.starts_with("You record learning observations from completed Understand Book exchanges.") {
         return None;
     }
     let input: Value = serde_json::from_str(messages.iter()
@@ -1702,6 +1702,64 @@ fn resident_sse_streams_before_model_finishes_and_reconnect_never_dispatches() {
     assert_eq!(durable.1["final_view"], snapshot.final_view.unwrap());
     running.shutdown();
 }
+#[test]
+fn presentation_phase_local_retains_answer_and_replays_cancelled_production_after_restart() {
+    let provider = Provider::new();
+    let (running, root) = fixture("presentation-phase");
+    let book_dir = running.state.lock().unwrap().workspace.book_dir.clone();
+    running.set_provider_config(provider.config.clone());
+    let (status, main) = http(&running.url, "POST", "/agent/runs",
+        json!({"message":"解释一下这里", "presentation_requested":true,
+            "question_quote":{"lid":"1.1","quote":"XXXXXXXXXX","status":"resolved","resolution_basis":"exact",
+                "raw_quote":"XXXXXXXXXX","resolved_quote":"XXXXXXXXXX","ranges":[{"lid":"1.1","range":{"start":0,"end":10}}]}}));
+    assert_eq!(status, 202, "{main}");
+    let text_id = main["turn_id"].as_str().unwrap();
+    let make_page = json!({"session_id":main["session_id"], "message":"根据已保存的回答制作演示页",
+        "presentation_source_turn_id":text_id, "client_request_id":"presentation-phase-local"});
+    let first = provider.next();
+    assert!(first.request["tools"].as_array().unwrap().iter().all(|tool| tool["function"]["name"] != "presentation_author"));
+    first.tool("book.text", json!({"lid":"1.1"}));
+    provider.next().tool("source.present", json!({"quote":"XXXXXXXXXX"}));
+    let answer = "这一段从第一个例子开始。";
+    let cited = provider.next();
+    let tool_result = cited.request["messages"].as_array().unwrap().iter().rev()
+        .find(|message| message["role"] == "tool").unwrap()["content"].as_str().unwrap();
+    let binding: Value = serde_json::from_str(tool_result).unwrap();
+    let source_ref = binding["model_body"]["source_ref_id"].as_str().expect(tool_result).to_owned();
+    cited.answer(&format!("{answer} [[source:{source_ref}]]"));
+    let saved = terminal(&running, text_id);
+    assert_eq!(saved.final_view.as_ref().unwrap()["domain"]["presentation_requested"], true);
+    let (status, page) = http(&running.url, "POST", "/agent/runs", make_page.clone());
+    assert_eq!(status, 202, "{page}");
+    let page_id = page["turn_id"].as_str().unwrap();
+    assert_ne!(page_id, text_id);
+    let production = provider.next();
+    assert!(production.request["messages"].to_string().contains(answer));
+    let (_, replay) = http(&running.url, "POST", "/agent/runs", make_page.clone());
+    assert_eq!(replay["turn_id"], page_id);
+    let stopped = http(&running.url, "POST", &format!("/agent/runs/{page_id}/cancel"), json!({}));
+    assert_eq!(stopped.1["execution_state"], "cancelling");
+    production.answer("制作已停止。");
+    terminal(&running, page_id);
+    running.shutdown();
+
+    let mut config = ServerHostConfig::desktop(root.join("library"), root.join("dist"));
+    config.book_dir = Some(book_dir);
+    let reopened = start_server_with_memory_path(config, root.join("memory/memory.json")).unwrap();
+    let (_, replay) = http(&reopened.url, "POST", "/agent/runs", make_page);
+    assert_eq!(replay["turn_id"], page_id);
+    let (_, history) = http(&reopened.url, "GET", "/agent/history", Value::Null);
+    let turns = history["current"]["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 2);
+    assert!(turns[0]["outcome"]["answer"].as_str().unwrap().contains(answer));
+    assert!(turns[0]["outcome"]["answer_view"]["sources"].to_string().contains(&source_ref));
+    assert_eq!(turns[1]["domain"]["presentation_source_turn_id"], text_id);
+    assert_eq!(turns[1]["goal_ref"]["id"], turns[0]["goal_ref"]["id"]);
+    assert_eq!(turns[1]["status"], "cancelled");
+    assert_eq!(history["current"]["goals"][0]["status"], "open");
+    reopened.shutdown();
+}
+
 #[test]
 fn resident_run_api_cancel_and_persistence_failure_have_distinct_terminal_events() {
     for failure in [false, true] {

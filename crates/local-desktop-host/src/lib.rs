@@ -513,7 +513,6 @@ fn allow_navigation(app: &tauri::AppHandle, url: &tauri::Url) -> bool {
 }
 
 pub fn run(context: tauri::Context<tauri::Wry>, edition: LocalEdition) {
-    if reader_service::acp_evidence::serve_stdio_if_requested() { return; }
     if std::env::args().nth(1).as_deref() == Some("--presentation-preview-probe") {
         std::process::exit(reader_service::presentation_preview::run_probe());
     }

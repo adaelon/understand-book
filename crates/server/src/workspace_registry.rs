@@ -1469,7 +1469,7 @@ fn view(scene: &ResidentWorkspace) -> Value {
 
 /// The MU6 executor receives this port after admission. It cannot borrow local AppState.
 pub(crate) struct NetworkRunPort {
-    previewed: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    previewed: std::collections::HashMap<String, crate::presentation_author::CandidatePreviews>,
     animations: std::collections::HashMap<String, crate::presentation_animation::RenderedAnimation>,
     plots: std::collections::HashMap<String, crate::presentation_plot::PlotAsset>,
     access: Arc<crate::authorization::Authorization>,

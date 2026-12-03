@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 
 const MIN_REUSED_TEXT_CHARS: usize = 128;
 
-const EVIDENCE_READING_GUIDE: &str = "author_claims 是作者说明，不是页面实际效果。按 author_preview_observations 中的环境与 observations 操作顺序阅读实际证据，结合 step、action、scroll、viewport、layout、scene 和截图说明确认位置及状态。dom.text 与 reading.text 是对应状态或 selector 的实际文字，不代表整段同时出现在屏幕；dom.visible_text 才描述该视口的可见文字。dom.semantic_text 仅作 DOM 语义证据，不作为逐字交付引文。same_text_as 是本页内直接指向完全相同原文的 JSON Pointer，读取该处原文即可，证据性质仍由当前字段决定；复用文字不复用视口、操作或可见范围，也不说明学习者看过这些内容。";
+const EVIDENCE_READING_GUIDE: &str = "author_claims are author descriptions, not actual rendered page outcomes. Read actual evidence in order from author_preview_observations (environment, step, action, scroll, viewport, layout, scene, and screenshot captions). dom.text and reading.text hold full DOM/state text rather than simultaneous screen visibility; dom.visible_text records text visible in that viewport; dom.semantic_text is structural evidence only, never a verbatim answer_quote. same_text_as is a JSON Pointer within this packet to identical text—reuse the text string only, never its viewport, action, or visibility scope, and never treat rendered observations as proof that the learner read or understood them.";
 
 /// Choose the evidence surface, not a predicted question difficulty. An
 /// explicit working target is required; media and page deliveries keep their

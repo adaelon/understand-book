@@ -55,7 +55,7 @@ async function importPaper(name: string, args: Record<string, unknown>) {
   <div class="learning-extensions">
     <details open>
       <summary>{{ t('工作区教学 Skill') }}</summary>
-      <p class="secondary">{{ t('启用的教学指令会提供给本范围内的后续 Agent 回合。') }} <span v-if="scope">{{ scope }}</span></p>
+      <p class="secondary">{{ t('Reader 在本书或当前工作区的后续教学中使用已启用的 Skill。') }} <span v-if="scope">{{ scope }}</span></p>
       <form @submit.prevent="perform(addSkill)">
         <label>{{ t('Skill 目录或 GitHub 链接') }}<input v-model="source" spellcheck="false" :disabled="busy" /></label>
         <button :disabled="busy || !source.trim()">{{ t('导入 Skill') }}</button>

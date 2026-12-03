@@ -203,7 +203,10 @@ impl LearningStore {
             AND json_extract(event,'$.binding.source_id')=?4
             AND json_extract(event,'$.binding.source_revision')=?5
             AND (json_extract(event,'$.kind')='message_delivered'
-                OR json_extract(event,'$.kind')='usage_observed' AND json_extract(event,'$.payload.usage.kind')='assistant_delivery')
+                OR json_extract(event,'$.kind')='usage_observed' AND json_extract(event,'$.payload.usage.kind')='assistant_delivery'
+                OR (json_extract(event,'$.kind')='displayed' AND json_extract(event,'$.payload.action')='teach_back'
+                    AND json_extract(event,'$.binding.turn_id')!=?6
+                    AND seq < (SELECT b.seq FROM teaching_trace b WHERE b.learning_workspace_id=?1 AND b.event_id='binding:'||?6)))
             AND NOT EXISTS (SELECT 1 FROM teaching_trace r WHERE r.learning_workspace_id=?1
                 AND r.event_id='response:'||?6 AND json_extract(r.event,'$.payload.submission_field') IS NOT NULL
                 AND json_extract(r.event,'$.payload.response')=?7)

@@ -138,6 +138,10 @@ pub struct ModelRuntimeProfile {
     pub supports_native_tools: bool,
     pub supports_continuation: bool,
     pub supports_parallel_tools: bool,
+    /// Image input on the selected provider route. Older profiles inherit the
+    /// legacy adapter's image support until the route supplies a capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_images: Option<bool>,
     pub tool_schema_budget_bytes: usize,
     pub truncation_policy: ToolTruncationPolicy,
     pub compaction: CompactionProfile,
@@ -193,6 +197,7 @@ impl ModelRuntimeProfile {
             supports_native_tools: protocol == ProviderToolProtocol::Native,
             supports_continuation: false,
             supports_parallel_tools: false,
+            supports_images: None,
             tool_schema_budget_bytes: 256 * 1024,
             truncation_policy: ToolTruncationPolicy::PreserveCurrentBodies,
             compaction: CompactionProfile {

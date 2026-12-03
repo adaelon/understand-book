@@ -16,15 +16,19 @@ fn execute(
     run: PreparedAgentChat,
     samples: &[String],
 ) -> (crate::Reply, Arc<RunStream>) {
+    let adapter = ChatStubAdapter::scripted(samples.iter().map(|sample| answer(sample)).collect());
+    execute_adapter(state, run, &adapter)
+}
+
+fn execute_adapter(state: &mut AppState, run: PreparedAgentChat, adapter: &ChatStubAdapter) -> (crate::Reply, Arc<RunStream>) {
     let stream = RunStream::new(RunDescriptor {
         book_id: run.scope.book_id().into(),
         session_id: run.turn_ref.session_id.clone(),
         turn_id: run.turn_ref.turn_id.clone(),
     });
-    let adapter = ChatStubAdapter::scripted(samples.iter().map(|sample| answer(sample)).collect());
     let report = agent_run::execute_prepared_with_stream_for_test(
         &BorrowedAppPort(RefCell::new(state)),
-        &adapter,
+        adapter,
         run,
         Default::default(),
         &stream,
@@ -44,76 +48,171 @@ fn book_graph() -> Value {
 }
 
 #[test]
-fn teach_back_acp_uses_fresh_blind_sessions_and_repairs_only_the_book_comparison() {
-    use crate::agent_run::RunCoordinator;
-    use std::{collections::HashSet, path::Path, sync::{atomic::AtomicBool, Mutex}};
-    let (root, mut state) = fixture(false);
+fn ordinary_observation_after_display_carries_the_readers_changed_explanation_to_a_new_chat() {
+    use crate::tests::tutor_continuation_tests::{post_ok, explain_back_admission::cited_answer};
+    use crate::tests::StructuredRecordingAdapter;
+    use memory::tutor_coach::{CoachJobOrigin, CoachJobStatus};
+
+    const EARLIER: &str = "For average speed I count only the time the wheels turn.";
+    const LATER: &str = "I changed my mind about average speed: the stopped interval belongs in total elapsed time.";
+    const GAP: &str = "Leaves the stopped interval out of the denominator.";
+    const SHOWN: &str = "The clock continues during a stop.";
+    const GAIN: &str = "Includes stopped time in the denominator.";
+
+    fn record(state: &mut AppState, turn: &crate::AgentTurnRef, words: &str, demonstrated: &[&str], difficulties: &[&str], seen_round: Option<&str>) {
+        let store = state.user.learning_store().unwrap();
+        let bound = store.teaching_event(&format!("binding:{}", turn.turn_id)).unwrap();
+        let job = store.coach_job_for_source(&bound.binding.tutor_session_id, CoachJobOrigin::AfterTurn, &turn.turn_id)
+            .unwrap().unwrap();
+        assert_eq!(job.status, CoachJobStatus::Pending);
+        let fact = job.input.context["observation_facts"].as_array().unwrap().iter()
+            .find(|fact| fact["user_expression"] == words).unwrap();
+        let shown: Vec<_> = fact["prior_help"].as_array().unwrap().iter()
+            .filter(|help| help["comparison_seen_before_expression"].is_array()).collect();
+        if let Some(round) = seen_round {
+            assert!(shown.iter().any(|help| help["event_id"] == format!("display:{round}")
+                && help["comparison_seen_before_expression"] == json!([GAP])), "{}",fact["prior_help"]);
+        } else {
+            assert!(shown.is_empty(), "{}",fact["prior_help"]);
+        }
+        let account = demonstrated.first().or(difficulties.first()).unwrap();
+        let answer = json!({"observations":[{"decision":"record","fact_ref":fact["fact_ref"],
+            "reason":"The reader explicitly describes the time interval.",
+            "hypothesis":{"target":{"learning_focus":"average speed and elapsed time",
+                "expected_performance":"Account for stopped time in average speed.","capability":"explanation",
+                "source_bindings":[{"start_lid":"1.1","end_lid":"1.1"}]},
+                "interpretation":account,"teaching_implication":"Compare the elapsed time and time in motion.",
+                "understanding":{"learner_summary":{"headline":account,"explanation":words,"next_step":null},
+                    "demonstrated":demonstrated,"difficulties":difficulties,"unconfirmed":[]}}}],
+            "reason":"One source-grounded observation."});
+        let adapter = StructuredRecordingAdapter { users: Default::default(), answer:answer.to_string() };
+        crate::teaching_coach::drive_inline(&BorrowedAppPort(RefCell::new(state)), &adapter, None, turn,
+            true, &Default::default()).unwrap();
+        let saved = store.coach_job(&job.input.job_ref).unwrap().unwrap();
+        assert_eq!(saved.status, CoachJobStatus::Ready, "{:?}", saved.error);
+    }
+    fn note(run: &PreparedAgentChat) -> String {
+        run.tutor.as_ref().unwrap()["reading_observations"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
+    }
+    let (_root, mut state) = fixture(false);
+    let origin = cited_answer(&mut state, json!({"message":EARLIER}));
+    record(&mut state, &origin, EARLIER, &[], &[GAP], None);
+
+    let mut entry = explanation(&origin);
+    entry["message"] = json!(EARLIER);
+    let run = prepare(&mut state, entry);
+    let turn = run.turn_ref.clone();
+    let comparison = json!({"source":{"source_id":state.workspace.book.base.book_id,
+        "source_revision":state.workspace.book.source_fingerprint()},"book_graph":book_graph(),
+        "rows":[{"row_id":"r","book_edge_ids":["b"],"student_node_ids":["s"],"status":"divergent",
+            "summary":GAP,"divergence_condition":SHOWN}],"side_notes":[]});
+    let graph = json!({"kind":"explanation","student_graph":{"nodes":[{"id":"s","label":"Time in motion",
+        "quotes":[EARLIER]}],"edges":[]}});
+    let (reply, _) = execute(&mut state, run, &[graph.to_string(),comparison.to_string()]);
+    assert_eq!(reply.status, 200, "{}",reply.body);
+    let round = format!("tb:{}:r1",turn.turn_id);
+    post_ok(&mut state, "/tutor/display", json!({"chat_session_id":turn.session_id,"turn_id":turn.turn_id,"round_id":round}));
+
+    let correction = prepare(&mut state, json!({"session_id":turn.session_id,"message":LATER}));
+    let before = note(&correction);
+    assert!(before.contains(EARLIER) && before.contains(SHOWN) && before.contains("opened"), "{before}");
+    assert!(!before.contains(GAIN) && !before.contains(LATER));
+    let corrected = correction.turn_ref;
+    let evidence_answer = state.user.agent_history.sessions.iter().flat_map(|s| &s.turns)
+        .find(|t| t.turn_id == origin.turn_id).unwrap().source_bindings.clone();
+    let mut delivered = crate::tests::tutor_loop_tests::outcome(None);
+    delivered.source_bindings = evidence_answer;
+    crate::tests::tutor_loop_tests::finish(&mut state, &corrected, &delivered);
+
+    let prompt = "How do I calculate average speed when I have stopped time?";
+    let fast = prepare(&mut state, json!({"message":"那接下来呢？","session_id":turn.session_id}));
+    let pending = note(&fast);
+    assert!(pending.lines().any(|line| line.contains("previously wrote in this chat") && line.contains(LATER)),
+        "the adjacent question must receive the admitted wording before the observer runs: {pending}");
+    assert!(!pending.contains(GAIN));
+    crate::tests::tutor_loop_tests::finish(&mut state,&fast.turn_ref,&crate::tests::tutor_loop_tests::outcome(None));
+    record(&mut state, &corrected, LATER, &[GAIN], &[], Some(&round));
+
+    let tomorrow = "2026-11-28T09:00:00Z";
+    assert_eq!(crate::route_agent_new(&mut state, tomorrow).status, 200);
+    let related = crate::prepare_agent_chat(&mut state, &json!({"message":prompt}).to_string(), tomorrow)
+        .unwrap_or_else(|reply| panic!("{}",reply.body));
+    assert_ne!(related.turn_ref.session_id,turn.session_id);
+    let after = note(&related);
+    assert!(after.contains(LATER) && after.contains(GAIN), "{after}");
+    assert!(after.lines().any(|line| line.contains(LATER)
+        && (line.contains("after earlier help") || line.contains("after seeing"))), "{after}");
+    assert!(after.contains(EARLIER), "the earlier expression is still available as history: {after}");
+    crate::tests::tutor_loop_tests::finish(&mut state,&related.turn_ref,&crate::tests::tutor_loop_tests::outcome(None));
+    assert_eq!(crate::route_agent_new(&mut state, "another-chat").status, 200);
+    let other = prepare(&mut state, json!({"message":"Why is the bicycle painted blue?"}));
+    let unrelated = note(&other);
+    assert!(!unrelated.contains(EARLIER) && !unrelated.contains(LATER) && !unrelated.contains(GAIN), "{unrelated}");
+    crate::tests::tutor_loop_tests::finish(&mut state, &other.turn_ref, &crate::tests::tutor_loop_tests::outcome(None));
+    post_ok(&mut state, "/agent/history/select", json!({"session_id":corrected.session_id}));
+
+    let mut store = state.user.learning_store().unwrap();
+    let observation = store.evidence_for_expression(&corrected.session_id, &corrected.turn_id).unwrap()
+        .into_iter().find(|e| e.delivery_ref.is_none() && e.learner_quote == LATER).unwrap();
+    let lengthy = format!("{} The conclusion I gave was wrong.", "Let me explain my assumption. ".repeat(8));
+    store.correct_evidence(&observation.evidence_id, "long-reader-clarification", &lengthy).unwrap();
+    // Only this chat's original usage fact still contains "changed my mind".
+    let revisited = prepare(&mut state, json!({"session_id":corrected.session_id,"message":"When did I change my mind?"}));
+    assert!(!note(&revisited).contains(LATER), "raw chat fallback revived a corrected interpretation");
+}
+
+#[test]
+fn teach_back_rejects_retired_agent_before_acceptance() {
+    let (_root, mut state) = fixture(false);
     let origin = original_answer(&mut state);
     let mut request = explanation(&origin);
-    request["local_agent_id"] = json!("teacher");
-    let record = root.path().join("samples.jsonl");
-    let student = student_claim(request["message"].as_str().unwrap());
-    let corrected = json!({"source":{"source_id":state.workspace.book.base.book_id,
-        "source_revision":state.workspace.book.source_fingerprint()},
-        "book_graph":book_graph(),
+    request["local_agent_id"] = json!("old-teacher");
+    let count = state.user.agent_history.sessions[0].turns.len();
+    let reply = crate::prepare_agent_chat(&mut state, &request.to_string(), "now").err().unwrap();
+    assert!(reply.body.contains("LOCAL_AGENT_RETIRED") && reply.body.contains("/api/model-settings"));
+    assert_eq!(state.user.agent_history.sessions[0].turns.len(), count);
+}
+
+#[test]
+fn teach_back_reader_accepts_empty_or_omitted_agent_on_ordinary_requests() {
+    for agent in [None, Some(Value::Null), Some(json!("")), Some(json!("   "))] {
+        let (_root, mut state) = fixture(false);
+        let mut request = json!({"message":"Why include stopped time?"});
+        if let Some(value) = agent { request["local_agent_id"] = value; }
+        let run = prepare(&mut state, request);
+        let (reply, _) = execute(&mut state, run, &["Include the entire journey.".into()]);
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert!(state.user.agent_history.sessions[0].turns.last().unwrap().domain.local_agent.is_none());
+    }
+}
+
+#[test]
+fn teach_back_teaching_skill_is_visible_only_after_student_graph_is_frozen() {
+    use crate::learning_extensions::{scope, skill_workspace};
+    use std::sync::{Mutex, atomic::AtomicBool};
+    let (root, mut state) = fixture(false);
+    let origin = original_answer(&mut state);
+    let request = explanation(&origin);
+    let skill = skill_workspace(root.path(), &scope(&state.workspace)).join(".agents/skills/example");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: example\ndescription: Compare passages\n---\nPRIVATE_SKILL_EXAMPLE").unwrap();
+    let student = student_claim(request["message"].as_str().unwrap()).to_string();
+    let comparison = json!({"source":{"source_id":state.workspace.book.base.book_id,
+        "source_revision":state.workspace.book.source_fingerprint()}, "book_graph":book_graph(),
         "rows":[{"row_id":"r","book_edge_ids":["b"],"book_node_ids":[],"student_edge_ids":[],"student_node_ids":["s"],
             "status":"consistent","summary":"Both include stopped time."}],"side_notes":[],"follow_up":null});
-    let mut draft = corrected.clone();
-    draft["book_graph"]["edges"][0]["evidence"][0]["quote"] = json!("invented");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/fixtures/acp_teaching.cjs");
-    let config = root.path().join("turn.json");
-    std::fs::write(&config, json!({"teach_back":true,"record":record,"student":student,
-        "draft":draft,"corrected":corrected}).to_string()).unwrap();
-    crate::local_acp::update(root.path(), &json!({"action":"save","agent":{
-        "id":"teacher","name":"teacher","command":"node","args":[script,config]}})).unwrap();
-    let state = Arc::new(Mutex::new(state));
-    let mut coordinator = RunCoordinator::new(state.clone(), Arc::new(AtomicBool::new(false)),
+    let mut coordinator = agent_run::RunCoordinator::new(Arc::new(Mutex::new(state)), Arc::new(AtomicBool::new(false)),
         crate::observability::ObservabilityRuntime::disabled(None));
     coordinator.local_profile = Some(root.path().into());
-    let result = coordinator.run(&request.to_string(), "1001", &ChatStubAdapter::scripted(vec![]), || {}, || {});
-    assert_eq!(result.status, 200, "{}", result.body);
-    let outcome: Value = serde_json::from_str(&result.body).unwrap();
-    let samples: Vec<Value> = std::fs::read_to_string(record).unwrap().lines()
-        .map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!(samples.len(), 3);
-    assert_eq!(samples.iter().map(|s| s["cwd"].as_str().unwrap()).collect::<HashSet<_>>().len(), 3);
-    assert_eq!(samples[0]["packet"].as_object().unwrap().len(), 3);
-    assert_eq!(samples[0]["packet"]["expression"], request["message"]);
-    assert_eq!(samples[0]["packet"]["original_question"], "Why include stopped time?");
-    assert!(samples[0]["packet"]["topic_terms"].is_array());
-    assert!(samples[1]["packet"]["evidence"]["passages"].is_array());
-    assert_eq!(samples[2]["packet"]["input"], samples[1]["packet"]);
-    let card = &outcome["answer_view"]["parts"][0]["comparison"];
-    assert_eq!(card["book_graph"]["edges"], corrected["book_graph"]["edges"]);
-    assert_eq!(samples[1]["packet"]["frozen_student_graph"], card["student_graph"]);
-    assert_eq!(outcome["turns"], 3);
-    assert_eq!(outcome["tokens_spent"], 45);
-    let mut state = state.lock().unwrap();
-    let turn = state.user.agent_history.sessions[0].turns.last().unwrap();
-    assert_eq!(turn.domain.local_agent.as_ref().unwrap().id, "teacher");
-    let round = card["round_id"].as_str().unwrap();
-    assert_eq!(state.user.learning_store().unwrap().teaching_event(round).unwrap().payload["comparison"], *card);
-    request.as_object_mut().unwrap().remove("local_agent_id");
-    assert!(crate::interaction_input::local_repeat(&mut state, &request.to_string()).is_err());
-    drop(state);
-
-    // A pure help request goes back to the same ACP Agent with its normal reading tools.
-    let question = "Please explain stopped time.";
-    let help = "Elapsed time includes the time spent waiting.";
-    request["expected_chat_head"] = card["student_graph"]["nodes"][0]["quotes"][0]["turn_id"].clone();
-    request["local_agent_id"] = json!("teacher");
-    request["client_request_id"] = json!("help-request");
-    request["expression_id"] = json!("help-request");
-    request["message"] = json!(question);
-    std::fs::write(&config, json!({"teach_back":true,"record":root.path().join("help.jsonl"),
-        "student":{"kind":"help"},"question":question,"help":help}).to_string()).unwrap();
-    let result = coordinator.run(&request.to_string(), "1002", &ChatStubAdapter::scripted(vec![]), || {}, || {});
-    assert_eq!(result.status, 200, "{}", result.body);
-    let ordinary: Value = serde_json::from_str(&result.body).unwrap();
-    assert_eq!(ordinary["answer"], help);
-    assert_eq!(ordinary["turns"], 2);
-    assert_eq!(ordinary["tokens_spent"], 35);
-    assert!(ordinary["answer_view"]["parts"].as_array().unwrap().iter().all(|p|p["kind"] != "teach_back_comparison"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let adapter = ChatStubAdapter::scripted(vec![answer(&student), answer(&comparison.to_string())]).recording(seen.clone());
+    let reply = coordinator.run(&request.to_string(), "1001", &adapter, || {}, || {});
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(!serde_json::to_string(&seen[0]).unwrap().contains("PRIVATE_SKILL_EXAMPLE"));
+    assert!(serde_json::to_string(&seen[1]).unwrap().contains("PRIVATE_SKILL_EXAMPLE"));
 }
 
 #[test]
@@ -221,6 +320,47 @@ fn teach_back_failed_comparison_retries_once_then_delivers_one_atomic_card_on_ex
 }
 
 #[test]
+fn saved_answer_without_markers_keeps_only_selected_passages_for_explain_back() {
+    use crate::tests::tutor_continuation_tests::post_ok;
+    use crate::tests::tutor_loop_tests::call;
+    let (_root, mut state) = fixture(false);
+    let initial = prepare(&mut state, json!({"message":"Why does stopped time count?"}));
+    let turn = initial.turn_ref.clone();
+    let passage = "Average speed is total distance divided by total time.";
+    let body = "The stopping interval is part of the elapsed time for the whole trip.";
+    let adapter = ChatStubAdapter::scripted(vec![call("book.search",json!({"query":"bicycle"})),
+        call("book.text",json!({"lid":"1.1"})),call("source.present",json!({"quote":passage})),
+        call("source.present",json!({"quote":passage})),answer(body)]);
+    let (reply, _) = execute_adapter(&mut state, initial, &adapter);
+    assert_eq!(reply.status, 200, "{}",reply.body);
+    let paths = crate::session_store::SessionPaths::from_history(state.user.history_path.as_ref().unwrap());
+    let (store, reopened) = crate::session_store::SessionStore::open(paths).unwrap();
+    state.user.session_store = Some(store);
+    state.user.agent_history = reopened;
+    let history: Value = serde_json::from_str(&crate::tests::get(&mut state, "/agent/history").body).unwrap();
+    let saved = &history["current"]["turns"][0];
+    let view = &saved["outcome"]["answer_view"];
+    assert_eq!(saved["outcome"]["answer"], body);
+    assert_eq!(view["parts"], json!([{"kind":"markdown","text":body}]));
+    assert_eq!(view["sources"].as_array().unwrap().len(), 1, "{view}");
+    assert_eq!(saved["can_explain_back"],true, "{saved}");
+    let location = post_ok(&mut state, "/agent/source.resolve", json!({"turn_id":turn.turn_id,
+        "source_ref_id":view["sources"][0]["source_ref_id"]}));
+    assert!(location.to_string().contains(passage));
+    let entry = explanation(&turn);
+    let words = entry["message"].as_str().unwrap();
+    let next = prepare(&mut state, entry.clone());
+    let comparison = json!({"source":{"source_id":state.workspace.book.base.book_id,
+        "source_revision":state.workspace.book.source_fingerprint()},"book_graph":book_graph(),
+        "rows":[{"row_id":"r","book_edge_ids":["b"],"student_node_ids":["s"],"status":"consistent",
+            "summary":"Both include elapsed time."}],"side_notes":[]});
+    let (reply, _) = execute(&mut state, next, &[student_claim(words).to_string(),comparison.to_string()]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let answer: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(answer["answer_view"]["parts"][0]["kind"],"teach_back_comparison");
+}
+
+#[test]
 fn teach_back_help_routes_to_ordinary_question_without_comparison_or_learning_evidence() {
     let (_root, mut state) = fixture(false);
     let original = original_answer(&mut state);
@@ -228,17 +368,17 @@ fn teach_back_help_routes_to_ordinary_question_without_comparison_or_learning_ev
     request["message"] = json!("Could you explain total time?");
     let run = prepare(&mut state, request);
     let turn = run.turn_ref.clone();
-    let (reply, stream) = execute(
-        &mut state,
-        run,
-        &[
-            json!({"kind":"help"}).to_string(),
-            "Total time includes each stop.".into(),
-        ],
-    );
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let adapter = ChatStubAdapter::scripted(vec![answer(r#"{"kind":"help"}"#),answer("Total time includes each stop.")])
+        .recording(seen.clone());
+    let (reply, stream) = execute_adapter(&mut state, run, &adapter);
     assert_eq!(reply.status, 200, "{}", reply.body);
     let outcome: Value = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(outcome["answer"], "Total time includes each stop.");
+    let snapshots = seen.lock().unwrap();
+    let plain = snapshots.last().unwrap().iter().filter(|m|m.role==Role::System)
+        .filter_map(|m|m.content.as_deref()).collect::<Vec<_>>().join("\n");
+    assert!(!plain.contains("The reader has just spoken in their own words and seen the comparison."));
     assert!(outcome["answer_view"]["parts"]
         .as_array()
         .unwrap()
@@ -266,6 +406,49 @@ fn teach_back_help_routes_to_ordinary_question_without_comparison_or_learning_ev
             .1,
         0
     );
+}
+
+#[test]
+fn displayed_comparison_followup_that_asks_for_help_keeps_the_ordinary_reader_note() {
+    use crate::tests::tutor_continuation_tests::post_ok;
+    let (_root, mut state) = fixture(false);
+    let origin = original_answer(&mut state);
+    let entry = explanation(&origin);
+    let spoken = entry["message"].as_str().unwrap();
+    let initial = prepare(&mut state, entry.clone());
+    let first = initial.turn_ref.clone();
+    let draft = json!({"source":{"source_id":state.workspace.book.base.book_id,
+        "source_revision":state.workspace.book.source_fingerprint()}, "book_graph":book_graph(),
+        "rows":[{"row_id":"r","book_edge_ids":["b"],"student_node_ids":["s"],"status":"divergent",
+            "summary":"Compare the time intervals.","divergence_condition":"Counting the stop changes the denominator."}],
+        "side_notes":[],"follow_up":{"row_id":"r","question":"Does the timer stop?"}});
+    let (reply, _) = execute(&mut state, initial, &[student_claim(spoken).to_string(),draft.to_string()]);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let round = format!("tb:{}:r1",first.turn_id);
+    post_ok(&mut state, "/tutor/display", json!({"chat_session_id":first.session_id,"turn_id":first.turn_id,"round_id":round}));
+    let follow = prepare(&mut state, json!({"session_id":first.session_id,"entry_action":"explain_back",
+        "message":"Could you help me with that step?","answer_ref":{"turn_id":origin.turn_id},
+        "expected_chat_head":first.turn_id,"client_request_id":"ask-help","expression_id":"ask-help","operation_id":"ask-help",
+        "teach_back_reply":{"kind":"follow_up","round_id":round,"row_id":"r"}}));
+    let goal = follow.goal.as_ref().unwrap();
+    assert!(goal.related_goal_id.is_some());
+    assert_eq!(goal.working, runtime::goal::GoalWorkingState::default());
+    let follow_id = follow.turn_ref.turn_id.clone();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let adapter = ChatStubAdapter::scripted(vec![answer(r#"{"kind":"help"}"#), answer("The clock kept running during the stop.")])
+        .recording(seen.clone());
+    let (reply, _) = execute_adapter(&mut state, follow, &adapter);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let snapshots = seen.lock().unwrap();
+    let ordinary = snapshots.last().unwrap().iter().filter(|msg|msg.role == Role::System)
+        .filter_map(|msg|msg.content.as_deref()).collect::<Vec<_>>().join("\n");
+    assert!(ordinary.contains("Reader's earlier understanding") && ordinary.contains(spoken)
+        && ordinary.contains("Counting the stop changes the denominator."), "{ordinary}");
+    assert!(ordinary.contains("The reader has just spoken in their own words and seen the comparison."));
+    assert!(!ordinary.contains("The reader has the book in front of them.") && !ordinary.contains("\"comparison_reply\""));
+    assert!(!ordinary.contains("key=agent.resident_goal\n") && !ordinary.contains("key=agent.tool_loop_budget\n"));
+    let stored = state.user.learning_store().unwrap().teaching_event(&format!("binding:{follow_id}")).unwrap();
+    assert!(stored.payload["comparison_reply"].is_null());
 }
 
 #[test]

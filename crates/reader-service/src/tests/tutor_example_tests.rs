@@ -71,7 +71,17 @@ impl ModelAdapter for PublishedExample {
     fn chat(&self, plan: &AgentRequestPlan) -> Result<AssistantTurn, AdapterError> {
         let selecting=self.example["operation"]=="select";
         match self.stage.fetch_add(1, Ordering::SeqCst) {
-            0 => Ok(call("book.text", json!({"lid":"1.1","end_lid":"1.1"}))),
+            0 => {
+                let mut turn = call("book.text", json!({"lid":"1.1","end_lid":"1.1"}));
+                if !plan.tools.iter().any(|t| t.name == "tutor.step") {
+                    turn.tool_calls.push(runtime::ToolCall {
+                        id: "discover-tutor".into(),
+                        name: "tool.search".into(),
+                        arguments: json!({"task":"tutor.step","required_capabilities":["memory_write"],"scope":"document","operation":"explain","effect_mode":"read_only","max_results":3}).to_string(),
+                    });
+                }
+                Ok(turn)
+            }
             1 if selecting => {
                 let spec=plan.tools.iter().find(|t|t.name=="tutor.step").unwrap();
                 let mut design=spec.parameters["examples"].as_array().unwrap().iter().find(|e|e["operation"]=="design").unwrap().clone();

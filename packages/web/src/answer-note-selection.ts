@@ -4,7 +4,7 @@ import { rangeToMarkdown } from './selection';
 
 function canonical(source: string): string {
   const root = document.createElement('div');
-  root.innerHTML = renderMarkdown(source);
+  root.innerHTML = renderMarkdown(source, { answer: true });
   const range = document.createRange();
   range.selectNodeContents(root);
   return rangeToMarkdown(range);

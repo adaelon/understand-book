@@ -40,11 +40,11 @@ it('keeps the stored part indices across a citation without making the citation 
   const p = root.querySelector('p')!;
   const range = document.createRange();
   range.setStart(p.firstChild!, 2);
-  range.setEnd(p.lastChild!, 1);
+  range.setEnd(p.firstChild!, 5);
   const anchor = answerFollowUpAnchor(range, part, root)!;
   expect(anchor).toEqual({ start_part:0, start_offset:2, end_part:2, end_offset:1, excerpt:'对照组' });
   root.innerHTML = markAnswerFollowUps(part, [{ session_id:'child', anchor }]);
-  expect(Array.from(root.querySelectorAll('mark'), m => m.textContent)).toEqual(['对照', '组']);
+  expect(root.querySelector('mark')?.textContent).toBe('对照组');
   expect(root.querySelector('button mark')).toBeNull();
   const ranges = answerFollowUpRange(part, root, anchor)!;
   expect(answerFollowUpAnchor(ranges, part, root)).toEqual(anchor);
@@ -57,6 +57,19 @@ it('leaves changed or missing text unresolved even if the same quote occurs else
   const stale = { start_part:0, start_offset:2, end_part:0, end_offset:4, excerpt:'分组' };
   expect(answerFollowUpRange(part, root, stale)).toBeNull();
   expect(markAnswerFollowUps(part, [{ session_id:'child', anchor:stale }])).toBe(part.html);
+});
+
+it('restores the stored part and offset after a legacy superscript citation moves to the paragraph end', () => {
+  const tail = '</sup>。再看**兑换**。';
+  const { part, root } = display([
+    { kind:'markdown', text:'可以兑换<sup>' }, { kind:'sources', source_ref_ids:['a'] }, { kind:'markdown', text:tail },
+  ]);
+  const start = tail.indexOf('兑换');
+  const saved = { start_part:2, start_offset:start, end_part:2, end_offset:start + 2, excerpt:'兑换' };
+  const range = answerFollowUpRange(part, root, saved)!;
+  expect(range.toString()).toBe('兑换');
+  expect(range.startContainer.parentElement?.tagName).toBe('STRONG');
+  expect(answerFollowUpAnchor(range, part, root)).toEqual(saved);
 });
 
 it('keeps playable music controls outside a cross-part quote and maps text after them', () => {

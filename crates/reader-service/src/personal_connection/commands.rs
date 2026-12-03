@@ -70,7 +70,6 @@ fn save_note(
     args: &Value,
     now: &str,
     task: bool,
-    origin: Option<&crate::run_scope::RunScope>,
 ) -> Result<memory::PersonalNoteView> {
     let text = field(args, "text")?.to_owned();
     let chat = args.get("chat_session_id").and_then(Value::as_str);
@@ -110,31 +109,12 @@ fn save_note(
         if task { "task" } else { "note" },
         field(args, "operation_id")?
     );
-    let authored_by_reader = origin.is_some_and(|scope| {
-        state
-            .user
-            .agent_history
-            .sessions
-            .iter()
-            .find(|session| session.id == scope.chat_session_id)
-            .and_then(|session| {
-                session
-                    .turns
-                    .iter()
-                    .find(|turn| turn.turn_id == scope.turn_id)
-            })
-            .is_some_and(|turn| turn.user_authored_text().contains(&text))
-    });
     let receipt = note_source(book, source, &capture)?;
     state.user.store.create_personal_note(
         NoteContent {
             content: text,
             title: None,
-            authorship: if authored_by_reader {
-                NoteAuthorship::User
-            } else {
-                NoteAuthorship::AssistantDraft
-            },
+            authorship: NoteAuthorship::AssistantDraft,
             context: NoteContext {
                 book_id: Some(source.book_id.clone()),
                 workspace_id: grant.workspace_id.clone(),
@@ -146,10 +126,7 @@ fn save_note(
             source: Some(receipt),
             source_refs: vec![],
             change_note: None,
-            based_on_turn: origin.map(|scope| memory::NoteTurnRef {
-                session_id: scope.chat_session_id.clone(),
-                turn_id: scope.turn_id.clone(),
-            }),
+            based_on_turn: None,
         },
         &operation,
         now,
@@ -315,7 +292,6 @@ pub(super) fn call(
     args: &Value,
     limited: bool,
     now: &str,
-    origin: Option<&crate::run_scope::RunScope>,
 ) -> Result<Value> {
     match name {
         "material_list" => Ok(
@@ -361,7 +337,6 @@ pub(super) fn call(
                     args,
                     now,
                     name == "task_save",
-                    origin,
                 )?;
                 if name == "task_save" {
                     json!({"note":note,"task":select_task(state,grant,&source,args,&note,now)?})

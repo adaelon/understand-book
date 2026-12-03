@@ -126,6 +126,25 @@ fn socratic_dialogue_follows_only_the_question_delivered_in_this_chat() {
 }
 
 #[test]
+fn ordinary_reading_adjacent_turns_use_accepted_history_before_observation() {
+    let (_root, mut state) = fixture_with_assets(false);
+    let ask = |state: &mut AppState, message: &str| prepare_agent_chat(state,
+        &json!({"message":message}).to_string(), "now").unwrap_or_else(|r|panic!("{}", r.body));
+    for (prior, message) in [(0, "停车就不算这段时间了。"), (1, "我还是没明白，停着怎么也算路上的时间？"), (2, "好的，继续讲。")] {
+        let run = ask(&mut state, message);
+        let context = run.tutor.as_ref().unwrap();
+        assert_eq!(context["adjacent_reading_turns"].as_u64().unwrap_or(0), prior);
+        if prior > 0 { assert_eq!(context["compare_adjacent_obstacle"], true); }
+        let adapter = ChatStubAdapter::scripted(vec![answer("Compare the full elapsed times.")]);
+        let result = agent_run::execute_prepared(&agent_run::BorrowedAppPort(RefCell::new(&mut state)), &adapter, run, Default::default());
+        assert_eq!(result.reply.status, 200, "{}", result.reply.body);
+    }
+    post(&mut state, "/agent/new", "{}");
+    let fresh = ask(&mut state, "请画图。");
+    assert!(fresh.tutor.unwrap()["adjacent_reading_turns"].is_null());
+}
+
+#[test]
 fn tutor_ordinary_chat_records_understanding_without_enabling_teaching() {
     let (_root, mut state) = fixture_with_assets(false);
     let private = tempfile::tempdir().unwrap();
@@ -138,7 +157,8 @@ fn tutor_ordinary_chat_records_understanding_without_enabling_teaching() {
     let request = json!({"operation":"evidence","nature":"hypothesis","operation_id":"ordinary","target":original["move"]["target"],
         "fact_refs":[fact],"interpretation":"The denominator connection is unclear.","teaching_implication":"Explain the total elapsed time first."});
     assert!(step_with_design(&state.private_context(),&run.turn_ref,original.clone(),&[],&[range()]).is_err(), "observation cannot select a teaching move");
-    let adapter = ChatStubAdapter::scripted(vec![call("book.text",json!({"lid":"1.1","end_lid":"1.1"})),call("tutor.step",request),answer("Use total time.")]);
+    let discover = || call("tool.search", json!({"task":"tutor.step","required_capabilities":["memory_write"],"scope":"document","operation":"explain","effect_mode":"read_only","max_results":3}));
+    let adapter = ChatStubAdapter::scripted(vec![call("book.text",json!({"lid":"1.1","end_lid":"1.1"})),discover(),call("tutor.step",request),answer("Use total time.")]);
     let result = agent_run::execute_prepared(&agent_run::BorrowedAppPort(RefCell::new(&mut state)), &adapter, run, Default::default());
     assert_eq!(result.reply.status,200,"{}",result.reply.body);
     let store = state.user.learning_store().unwrap();
@@ -322,7 +342,7 @@ pub fn fixture_participation(movement:&mut Value) {
 /// The automatic coach must not consume the Resident's scripted chat turns.
 /// This fixture leaves source knowledge unknown and supplies no learner diagnosis.
 pub fn fixture_coach_guidance(request:&CompletionRequest) -> Option<Value> {
-    if !request.system.starts_with("你整理 Understand Book 普通对话中已经发生的理解变化。") { return None; }
+    if !request.system.starts_with("You record learning observations from completed Understand Book exchanges.") { return None; }
     let input:Value=serde_json::from_str(&request.user).unwrap();
     Some(json!({"observations":input["observation_facts"].as_array().into_iter().flatten()
         .filter(|fact|fact["already_interpreted"]!=true).map(|fact|json!({"fact_ref":fact["fact_ref"],
@@ -1464,7 +1484,9 @@ fn tutor_t17b_resident_revises_and_adopts_ordinary_understanding() {
         let samples = Arc::new(std::sync::Mutex::new(Vec::new()));
         let adapter = super::tutor_continuation_tests::TutorRequestRecorder { samples:samples.clone(), directory:None,
             inner:Box::new(ChatStubAdapter::scripted(vec![
-            call("book.text",json!({"lid":"1.1","end_lid":"1.1"})), call("tutor.step",request),
+            call("book.text",json!({"lid":"1.1","end_lid":"1.1"})),
+            call("tool.search",json!({"task":"tutor.step","required_capabilities":["memory_write"],"scope":"document","operation":"explain","effect_mode":"read_only","max_results":3})),
+            call("tutor.step",request),
             answer(explanation),
         ])) };
         let turn = run.turn_ref.clone();
@@ -2194,7 +2216,8 @@ fn w3_ordinary_understanding_and_frozen_preparation_stay_in_origin_workspace() {
     };
     drop(original_store);
     let frozen: teaching::FrozenTeachingPreparation = serde_json::from_value(serde_json::to_value(frozen).unwrap()).unwrap();
-    let adapter = ChatStubAdapter::scripted(vec![call("book.text",json!({"lid":"1.1","end_lid":"1.1"})),call("tutor.step",request),answer("Use total time.")]);
+    let discover = || call("tool.search", json!({"task":"tutor.step","required_capabilities":["memory_write"],"scope":"document","operation":"explain","effect_mode":"read_only","max_results":3}));
+    let adapter = ChatStubAdapter::scripted(vec![call("book.text",json!({"lid":"1.1","end_lid":"1.1"})),discover(),call("tutor.step",request),answer("Use total time.")]);
     let result = agent_run::execute_prepared(&agent_run::BorrowedAppPort(RefCell::new(&mut state)), &adapter, run, Default::default());
     assert_eq!(result.reply.status,200,"{}",result.reply.body);
     state.workspace.learning_workspace_id = Some("workspace-b".into());

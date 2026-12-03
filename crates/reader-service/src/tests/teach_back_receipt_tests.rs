@@ -170,6 +170,66 @@ fn teach_back_receipt_freezes_original_and_only_counts_displayed_same_answer() {
 }
 
 #[test]
+fn ordinary_followup_recalls_the_saved_comparison_across_a_different_viewport() {
+    let (root, mut state) = fixture(false);
+    let origin = original_answer(&mut state);
+    let entry = explanation(&origin);
+    let spoken = entry["message"].as_str().unwrap();
+    let turn = prepare(&mut state, entry.clone()).turn_ref;
+    let round = format!("tb:{}:r1", turn.turn_id);
+    let mut store = state.user.learning_store().unwrap();
+    let binding = store.teaching_event(&format!("binding:{}", turn.turn_id)).unwrap().binding;
+    let card = legacy_comparison_fixture(&round, &binding, &turn.turn_id, &entry["message"]);
+    let mut result = outcome(None);
+    result.answer_view.as_mut().unwrap().parts = vec![AgentAnswerPart::TeachBackComparison {
+        comparison: serde_json::from_value(card.clone()).unwrap(),
+    }];
+    finish(&mut state, &turn, &result);
+    // Reopen an immutable legacy comparison, as an existing chat would after an upgrade.
+    let sqlite = rusqlite::Connection::open(root.path().join("learning.db")).unwrap();
+    sqlite.execute("UPDATE teaching_trace SET event=json_set(event,'$.payload.comparison',json(?)) WHERE event_id=?",
+        rusqlite::params![card.to_string(), round]).unwrap();
+    post_ok(&mut state, "/tutor/display", json!({"chat_session_id":turn.session_id,"turn_id":turn.turn_id,"round_id":round}));
+    let follow = prepare(&mut state, json!({"message":"嗯，接下去呢？","session_id":turn.session_id,"question_anchor_lid":"1.2"}));
+    let facts = &follow.tutor.as_ref().unwrap()["reading_observations"];
+    let note = facts.as_array().expect("the viewport does not detach the previous comparison")
+        .iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
+    assert!(note.contains(spoken) && note.contains("original explanation") && note.contains("Both count the stop."), "{note}");
+    assert!(note.contains("opened that comparison"));
+    assert!(!note.contains("book_graph") && !note.contains(&round));
+    let mut next = binding.clone();
+    next.turn_id = follow.turn_ref.turn_id.clone();
+    assert_eq!(store.recent_reading_events(&next, TeachingFact::TeachBackDelivered, None).unwrap().len(), 1);
+    for field in ["source_revision", "source_id", "chat_session_id"] {
+        let mut other = next.clone();
+        match field {
+            "source_revision" => other.source_revision = "new-edition".into(),
+            "source_id" => other.source_id = "other-book".into(),
+            _ => other.chat_session_id = "different-chat".into(),
+        }
+        assert!(store.recent_reading_events(&other, TeachingFact::TeachBackDelivered, None).unwrap().is_empty(), "{field}");
+    }
+    let (_other_root, other_user) = fixture(false);
+    let other_store = other_user.user.learning_store().unwrap();
+    assert!(other_store.recent_reading_events(&next, TeachingFact::TeachBackDelivered, None).unwrap().is_empty());
+    finish(&mut state, &follow.turn_ref, &outcome(None));
+    let quote = "A blue bicycle";
+    let different_selection = prepare(&mut state, json!({"message":"What about stopped time in this new passage?",
+        "session_id":turn.session_id,"question_quote":{"lid":"1.2","quote":quote,"raw_quote":quote,"resolved_quote":quote,
+        "ranges":[{"lid":"1.2","range":{"start":0,"end":quote.len()}}],"status":"resolved"}}));
+    let facts = &different_selection.tutor.as_ref().unwrap()["reading_observations"];
+    assert!(!facts.as_array().into_iter().flatten().any(|line|line.as_str().is_some_and(|s|s.contains("previous model comparison"))));
+    finish(&mut state, &different_selection.turn_ref, &outcome(None));
+    let clarification = "I meant elapsed time, including the pause, not just motion.";
+    store.correct_evidence(&format!("interpretation:{round}"),"clarify-stop",clarification).unwrap();
+    let corrected = prepare(&mut state, json!({"message":"What did I say about stopped time?","session_id":turn.session_id}));
+    let facts: Vec<_> = corrected.tutor.as_ref().unwrap()["reading_observations"].as_array().unwrap()
+        .iter().filter_map(Value::as_str).collect();
+    assert!(facts.iter().any(|line|line.contains(clarification)));
+    assert!(!facts.iter().any(|line|line.contains("Both count the stop.")));
+}
+
+#[test]
 fn teach_back_help_only_turn_has_no_learner_evidence_or_displayable_card() {
     let (_root, mut state) = fixture(false);
     let origin = original_answer(&mut state);
@@ -230,8 +290,6 @@ fn closed_book_only_uses_a_displayed_comparison_and_hides_history_until_exit() {
     let teacher = run.tutor.as_ref().unwrap();
     assert!(runtime::tutor::control_instructions(teacher).contains("Both count the stop."));
     assert!(runtime::tutor::control_instructions(teacher).contains("Elapsed time —defines→ Total time"));
-    assert!(crate::acp_teaching::prompt(&crate::agent_run::BorrowedAppPort(std::cell::RefCell::new(&mut state)), &run)
-        .unwrap().contains("Both count the stop."));
     let propose = |state: &AppState, case: &str| teaching::step(&state.private_context(), &run.turn_ref,
         json!({"operation":"closed_book","closed_book":{"action":"question","new_case":case,"text":"Which interval counts?",
             "target":"elapsed time","provides_help":false,"reason":"Identify the measured interval."}}), &[], &[]);
@@ -304,7 +362,14 @@ fn course_teach_back_uses_one_reflection_and_keeps_display_and_advance_separate(
     let submit = json!({"message":submitted,"entry_action":"explain_back","expression_id":"course-expression",
         "operation_id":"first","client_request_id":"course-expression","session_id":state.workspace.selected_chat,"expected_chat_head":question.turn_ref.turn_id,
         "course_context":context});
-    let first = prepare(&mut state,submit.clone()).turn_ref;
+    let mut retired = submit.clone();
+    retired["local_agent_id"] = json!("old-teacher");
+    let refused = crate::prepare_agent_chat(&mut state, &retired.to_string(), "now").err().unwrap();
+    assert!(refused.body.contains("LOCAL_AGENT_RETIRED"));
+    assert_eq!(store.course_run(&run).unwrap().progress.revision, before_delivery.progress.revision);
+    let mut empty_agent = submit.clone();
+    empty_agent["local_agent_id"] = json!("");
+    let first = prepare(&mut state,empty_agent).turn_ref;
     let chat = state.user.agent_history.sessions.iter().find(|s| s.id == first.session_id).unwrap();
     let saved = chat.turns.last().unwrap();
     assert_eq!(crate::turn_view(&state.workspace.book, saved).domain.course_retry_context.as_ref(), Some(&context));

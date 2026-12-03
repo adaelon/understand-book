@@ -5,11 +5,11 @@ fn installed_skill_is_scoped_and_changes_future_turns() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("teach-evidence");
     fs::create_dir_all(source.join("references")).unwrap();
-    fs::write(source.join("SKILL.md"), "---\r\nname: teach-evidence\r\ndescription: >\r\n  Compare evidence\r\n  side by side.\r\n---\r\nRead the methods and results before asking the learner.").unwrap();
+    fs::write(source.join("SKILL.md"), "---\r\nname: teach-evidence\r\ndescription: >\r\n  Compare evidence\r\n  side by side.\r\n---\r\nRead the methods and results in [example](references/example.md) and `references/criteria.tsv` before asking the learner.").unwrap();
     fs::write(source.join("references/example.md"), "Compare trials").unwrap();
+    fs::write(source.join("references/criteria.tsv"), "Measure\tBaseline").unwrap();
     let a = skill_workspace(root.path(), "book:alpha");
     let b = skill_workspace(root.path(), "book:beta");
-    // ACP clients may pass cwd through URL decoding (including on Windows).
     assert!(!a.file_name().unwrap().to_str().unwrap().contains('%'));
     assert_ne!(a, skill_workspace(root.path(), "book~3aalpha"));
     let (staged, _) = skills::stage(&a, source.to_str().unwrap(), "").unwrap();
@@ -22,6 +22,8 @@ fn installed_skill_is_scoped_and_changes_future_turns() {
     assert!(skill_context(root.path(), "book:alpha")
         .unwrap()
         .contains("Read the methods and results"));
+    let context = skills::context(&a).unwrap();
+    assert!(context.contains("Compare trials") && context.contains("Measure\tBaseline"));
     assert!(a
         .join(".agents/skills/teach-evidence/references/example.md")
         .exists());

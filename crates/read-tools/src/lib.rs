@@ -22,6 +22,7 @@ pub mod video_search;
 mod video_discourse;
 pub mod video_graph;
 pub mod math_structure;
+mod material;
 mod ranked_search;
 pub mod reading_support;
 pub mod teach_back;
@@ -40,6 +41,7 @@ pub struct Book {
     pub base: ReadOnlyBase,
     source_u16: Vec<u16>,
     source_fingerprint: String,
+    spoken_front_matter: bool,
     lid_idx: HashMap<String, usize>,
     node_idx: HashMap<String, usize>,
     formula_semantics: Vec<FormulaSemantics>,
@@ -3442,6 +3444,7 @@ impl Book {
             base,
             source_u16,
             source_fingerprint,
+            spoken_front_matter: material::spoken_front_matter(source),
             lid_idx,
             node_idx,
             formula_semantics: Vec::new(),
@@ -6222,6 +6225,44 @@ impl Book {
         leaves
     }
 
+    /// Project each contiguous selection onto the readable leaves it actually intersects.
+    pub fn selection_evidence(&self, spans: &[Span]) -> Vec<EvidenceRange> {
+        let leaves = self.source_leaves();
+        spans.iter().filter_map(|span| {
+            let selected = &leaves[search_match_leaf_range(&leaves, span).ok()?];
+            let first = selected.first()?;
+            let last = selected.last()?;
+            let mut evidence = EvidenceRange {
+                start_lid: first.lid.clone(),
+                end_lid: last.lid.clone(),
+                ranges: Vec::new(),
+            };
+            if first.span.start != span.start || last.span.end != span.end {
+                // Some structural headings precede the first paragraph of their chapter.
+                if let Some(container) = self.base.lid_nodes.iter().find(|node|
+                    !node.children.is_empty() && node.span == *span
+                ) {
+                    evidence.start_lid = container.lid.clone();
+                    evidence.end_lid = container.lid.clone();
+                } else {
+                    for leaf in selected {
+                        let start = span.start.max(leaf.span.start) - leaf.span.start;
+                        let end = span.end.min(leaf.span.end) - leaf.span.start;
+                        evidence.ranges.push(SourceSelectedRange {
+                            lid: leaf.lid.clone(),
+                            range: SourceTextRange {
+                                start: start.try_into().ok()?,
+                                end: end.try_into().ok()?,
+                            },
+                        });
+                    }
+                }
+            }
+            self.source_label(&evidence, "zh-CN").ok()?;
+            Some(evidence)
+        }).collect()
+    }
+
     pub fn search_text_exact(
         &self,
         query: &str,
@@ -6986,47 +7027,6 @@ impl Book {
         Ok((before, after, excerpt))
     }
 
-    /// book.manifest():确定性拓扑 + 每 LID 统计(无 LLM、无"推荐路径/认知深度" `[ADR-0014]`)。
-    pub fn manifest(&self) -> Manifest {
-        // 锚定计数:实体/概念按 occurrences、断言按 source_lid 计到对应 LID。
-        let mut anchored: HashMap<&str, usize> = HashMap::new();
-        for n in &self.base.graph_nodes {
-            match n.node_type {
-                GraphNodeType::Claim => {
-                    if let Some(l) = &n.source_lid {
-                        *anchored.entry(l.as_str()).or_default() += 1;
-                    }
-                }
-                _ => {
-                    for l in &n.occurrences {
-                        *anchored.entry(l.as_str()).or_default() += 1;
-                    }
-                }
-            }
-        }
-        let tree = self
-            .base
-            .lid_nodes
-            .iter()
-            .map(|n| ManifestNode {
-                lid: n.lid.clone(),
-                children: n.children.clone(),
-                span: n.span.clone(),
-                kind: n.kind.clone(),
-                title: if !n.children.is_empty()
-                    || matches!(n.kind, NodeKind::Chapter | NodeKind::Section)
-                {
-                    self.source_node_first_line(n).ok().flatten()
-                } else {
-                    None
-                },
-            })
-            .collect();
-        let stats_by_lid = self
-            .base
-            .lid_nodes
-            .iter()
-            .map(|n| {
     /// Source navigation without per-node graph statistics.
     pub fn manifest_tree(&self) -> Vec<ManifestNode> {
         self
@@ -7049,6 +7049,30 @@ impl Book {
             .collect()
     }
 
+    /// book.manifest():确定性拓扑 + 每 LID 统计(无 LLM、无"推荐路径/认知深度" `[ADR-0014]`)。
+    pub fn manifest(&self) -> Manifest {
+        // 锚定计数:实体/概念按 occurrences、断言按 source_lid 计到对应 LID。
+        let mut anchored: HashMap<&str, usize> = HashMap::new();
+        for n in &self.base.graph_nodes {
+            match n.node_type {
+                GraphNodeType::Claim => {
+                    if let Some(l) = &n.source_lid {
+                        *anchored.entry(l.as_str()).or_default() += 1;
+                    }
+                }
+                _ => {
+                    for l in &n.occurrences {
+                        *anchored.entry(l.as_str()).or_default() += 1;
+                    }
+                }
+            }
+        }
+        let tree = self.manifest_tree();
+        let stats_by_lid = self
+            .base
+            .lid_nodes
+            .iter()
+            .map(|n| {
                 let prefix = format!("{}.", n.lid);
                 let leaf_count = self
                     .base

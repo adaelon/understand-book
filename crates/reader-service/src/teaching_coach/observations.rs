@@ -20,9 +20,17 @@ pub(super) fn freeze_facts(store: &LearningStore, events: &[TeachingEvent]) -> R
         }
         let prior_help = help_refs.iter().map(|id| {
             let help = store.teaching_event(id)?;
-            Ok(json!({"event_id":help.event_id,"binding":help.binding,"kind":help.kind,
+            let mut item = json!({"event_id":help.event_id,"binding":help.binding,"kind":help.kind,
                 "occurred_at":help.occurred_at,"answer":help.payload["answer"],"text":help.payload["text"],
-                "move":help.payload["move"],"usage":help.payload["usage"]}))
+                "move":help.payload["move"],"usage":help.payload["usage"]});
+            if help.kind == memory::teaching::TeachingFact::Displayed && help.payload["action"] == "teach_back" {
+                if let Some(round) = help.payload["delivery_ref"].as_str() {
+                    let delivery = store.teaching_event(round)?;
+                    item["comparison_seen_before_expression"] = json!(delivery.payload["comparison"]["rows"]
+                        .as_array().into_iter().flatten().filter_map(|row|row["summary"].as_str()).collect::<Vec<_>>());
+                }
+            }
+            Ok(item)
         }).collect::<Result<Vec<_>,ToolError>>()?;
         if let Some(group) = groups.iter_mut().find(|group| group["user_expression"] == text) {
             group["fact_refs"].as_array_mut().unwrap().push(json!(fact.event_id));

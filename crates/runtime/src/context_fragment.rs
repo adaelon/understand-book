@@ -122,6 +122,10 @@ pub struct ContextFragmentSnapshot {
 }
 
 impl ContextFragmentLedger {
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.active.contains_key(key)
+    }
+
     /// Expire only records owned by this key namespace. The next sampling's
     /// active_keys manifest makes removal visible without rewriting old bodies.
     pub fn retain_keys_with_prefix(&mut self, prefix: &str, retained: &[String]) {
@@ -302,6 +306,11 @@ fn sampling_state(
     fragments: &[ContextFragment],
     previous: &[ContextFragment],
 ) -> Vec<Message> {
+    if fragments.is_empty() {
+        return vec![Message::system(format!(
+            "runtime_state_snapshot.v1\nsampling={sampling}\nactive_keys=[]\nNo dynamic context is active."
+        ))];
+    }
     let active_keys = fragments.iter().map(|fragment| &fragment.key).collect::<Vec<_>>();
     let mut content = format!(
         "runtime_state_snapshot.v1\nsampling={sampling}\nThe latest active_keys manifest replaces earlier selections of dynamic context. Apply each listed key's latest published body below or in earlier runtime snapshots. Unchanged bodies remain active while listed; unlisted keys have expired. Superseded bodies describe earlier decisions. Sampling guidance and decision messages have their own replacement rules.\nactive_keys={}\n",
@@ -320,9 +329,16 @@ fn sampling_state(
     messages
 }
 
-fn sampling_messages(messages: &[Message]) -> Vec<Message> {
+const DECISION_MESSAGES_HEADER: &str = "runtime_decision_messages.v1\nmessage_count=";
+
+pub(crate) fn decision_message_count(message: &Message) -> Option<usize> {
+    if message.role != Role::System { return None; }
+    message.content.as_deref()?.strip_prefix(DECISION_MESSAGES_HEADER)?.lines().next()?.parse().ok()
+}
+
+pub(crate) fn sampling_messages(messages: &[Message]) -> Vec<Message> {
     let mut projected = vec![Message::system(format!(
-        "runtime_decision_messages.v1\nmessage_count={}\nThe next message_count messages replace all earlier decision messages. They remain active until the next runtime_decision_messages replacement; zero expires all previous decision messages. Dynamic context and sampling guidance keep their own manifests.\n",
+        "{DECISION_MESSAGES_HEADER}{}\nOnly the following decision messages are current. A zero count clears earlier decisions.\n",
         messages.len(),
     ))];
     projected.extend_from_slice(messages);

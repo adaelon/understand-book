@@ -740,6 +740,11 @@ pub struct ToolRegistry {
 }
 
 impl ToolRegistry {
+    pub(crate) fn without_presentation_authoring(mut self) -> Self {
+        self.registrations.retain(|r| r.handler != ToolHandlerId::PresentationAuthor);
+        self.by_name = self.registrations.iter().enumerate().map(|(i, r)| (r.spec.name.clone(), i)).collect();
+        self
+    }
     pub(crate) fn without_board_authoring(mut self) -> Self {
         self.registrations.retain(|r| r.handler != ToolHandlerId::BoardAuthor);
         self.by_name = self.registrations.iter().enumerate().map(|(i, r)| (r.spec.name.clone(), i)).collect();

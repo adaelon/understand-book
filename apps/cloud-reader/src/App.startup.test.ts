@@ -67,6 +67,44 @@ it('keeps presentation output with a rejected draft so a retry carries the same 
   expect(api.agentRunCreate).toHaveBeenLastCalledWith('解释一下这里', expect.objectContaining({ presentation_requested: true }));
 });
 
+it.each(['requested', 'ordinary', 'pending', 'cancelled', 'failed'] as const)('restores a %s presentation without duplicating authoring or replacing its source', async state => {
+  installIdentity({ user_id: 'A', csrf_token: 'csrf' });
+  installWorkspace({ workspace_id: 'w', generation: 1, revision: 1, selected_chat: 'startup-chat',
+    published_book_ref: { book_id: book, publication_id: 'p' }, reader: await api.state() });
+  const saved = { turn_id: 'prose', user: '为什么？', status: 'completed', effect_labels: [], goal_ref: { id: 'goal', revision: 1 },
+    outcome: { answer: '这里是正式的讲解。', effects: [], trace: [], incomplete: false },
+    domain: { presentation_requested: state !== 'ordinary', effects: [] } };
+  const child = { turn_id: 'page', user: '制作演示页', status: state === 'pending' ? 'pending_assistant' : state, effect_labels: [],
+    domain: { presentation_source_turn_id: 'prose', effects: [] } };
+  const turns = state === 'requested' || state === 'ordinary' ? [saved] : [saved, child];
+  api.agentHistory.mockResolvedValue({ ...history(), current: { ...history().current, turns } });
+  api.agentRun.mockReturnValue(new Promise(() => {}));
+  api.agentRunCreate.mockResolvedValue({ book_id: book, session_id: 'startup-chat', turn_id: 'new-page' });
+  const wrapper = start(); await flushPromises();
+  const rail = wrapper.getComponent({ name: 'RightRail' });
+  expect(rail.props('chat')[0]).toMatchObject({ turnId: 'prose', outcome: saved.outcome });
+  if (state === 'requested' || state === 'ordinary') {
+    if (state === 'ordinary') {
+      expect(api.agentRunCreate).not.toHaveBeenCalled();
+      rail.vm.$emit('make-answer-presentation', 'prose'); await flushPromises();
+    }
+    expect(api.agentRunCreate).toHaveBeenCalledTimes(1);
+    expect(api.agentRunCreate).toHaveBeenCalledWith('根据已保存的回答制作演示页', expect.objectContaining({
+      session_id: 'startup-chat', presentation_source_turn_id: 'prose', client_request_id: 'presentation-prose',
+    }));
+  } else {
+    expect(api.agentRunCreate).not.toHaveBeenCalled();
+    expect(rail.props('chat')[1]).toMatchObject({ turnId: 'page', presentationSourceTurnId: 'prose', pending: state === 'pending' });
+    if (state === 'pending') expect(api.agentRun).toHaveBeenCalledWith('page');
+    else {
+      rail.vm.$emit('make-answer-presentation', 'prose'); await flushPromises();
+      expect(api.agentRunCreate).toHaveBeenCalledTimes(1);
+      expect(api.agentRunCreate.mock.calls[0][1]).toMatchObject({ session_id: 'startup-chat', presentation_source_turn_id: 'prose' });
+      expect(api.agentRunCreate.mock.calls[0][1].client_request_id).not.toBe('presentation-prose');
+    }
+  }
+});
+
 it('leaves ordinary messages unchanged when presentation output is switched off', async () => {
   api.agentRunCreate.mockResolvedValue({ answer: '解释内容', effects: [] });
   const wrapper = start(); await flushPromises();

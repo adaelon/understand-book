@@ -1,6 +1,6 @@
 # 本机 Agent 接入与跨入口学习切片方案
 
-2026-11-19 · **本地版已接入 ACP、个人 CLI/MCP、教学、论文与 Skill。** 切片 1–3 定义首条跨入口学习路径，切片 4–7 定义教学、论文、社区 Skill 和 ChatGPT Web 接入。第 5 节记录各入口的实际验证范围。[ADR-0189](adr/0189-local-agent-learning-with-acp-and-mcp.md)
+2026-11-19 · **本地版曾完整接入；2026-11-26 依 [ADR-0194](adr/0194-resident-only-reading-and-local-model-gateway.md) 决定下线书内 ACP（切片 1、3、4 中的书内 `local_acp` 分支待由[新切片方案](切片方案-书内原生引擎收敛与首用体验提速.md) S1 移除），保留外部客户端经个人 CLI/MCP、论文导入与社区 Skill 的接入（切片 2、5、6、7）。** [ADR-0189](adr/0189-local-agent-learning-with-acp-and-mcp.md)
 
 ## 1. 用一段真实原文贯穿两个入口
 
@@ -95,7 +95,7 @@ understand-book highlight add --at <选区引用> --json
 | 用户路径 | 实现及证据 |
 | --- | --- |
 | 在书中选择 Agent | 已接入 OpenCode、Codex ACP 和自定义命令。Windows 上 OpenCode 1.19.6、Codex ACP 2.7.0 均走通受管安装、握手、选择、更新和卸载。首次 OpenCode 冷启动触及原先的 30 秒上限，现允许等待 60 秒。日志在 `docs/evidence/local-agent-20261119/`。 |
-| 取证、引用与授权 | 两个真实适配器均用本机受控模型回读 `1.3.4`、生成引用、打开来源并取消后续回合。OpenCode 切换到 Codex 后，新 Agent 收到了同一聊天的原问题和已交付回答。为使 Codex 2.7.0 首轮发现工具，宿主在创建带 MCP 的会话时采用其支持的就绪等待参数。浏览器从“候选位置”划词发问，点击回答定位“真正支撑回答的是取回的原文”，再回到原选区。另用请求授权的 ACP 进程验证仅此次允许与取消。[协议回归](../crates/reader-service/src/local_acp/tests.rs) · [真实适配器验收脚本](../scripts/verify-local-agent-acp.py) |
+| 取证、引用与授权 | 两个真实适配器均用本机受控模型回读 `1.3.4`、生成引用、打开来源并取消后续回合。OpenCode 切换到 Codex 后，新 Agent 收到了同一聊天的原问题和已交付回答。为使 Codex 2.7.0 首轮发现工具，宿主在创建带 MCP 的会话时采用其支持的就绪等待参数。浏览器从“候选位置”划词发问，点击回答定位“真正支撑回答的是取回的原文”，再回到原选区。另用请求授权的 ACP 进程验证仅此次允许与取消。[协议回归](https://github.com/adaelon/understand-book/blob/2b308acaf3b6556cd28f0b071cc29a9c10371c8d/crates/reader-service/src/local_acp/tests.rs) · [真实适配器验收脚本](https://github.com/adaelon/understand-book/blob/2b308acaf3b6556cd28f0b071cc29a9c10371c8d/scripts/verify-local-agent-acp.py) |
 | 从终端或外部 Agent 继续学习 | 已从 CLI 和个人 stdio MCP 在同一数据目录检索、回读并保存。重开后，两条笔记（其中一条是待续问题）、一处精确高亮和原任务都能找到；重试三种写入均返回原对象。撤销凭证对已打开的 MCP 连接生效，只读连接和访客 Book MCP 均拒绝写入。可用[个人连接验收脚本](../scripts/verify-personal-connection.py)复跑；命令见[个人学习 CLI 与 MCP](个人学习CLI与MCP.md)。 |
 | 提示、换题、作答和重开 | 在原创演示书上，OpenCode 与真实模型给出提示后，Reader 把帮助记在第一次尝试。新变式要求判断两条相关边能否推出因果，教师追问后接受了澄清，原库保留第二次尝试和答题原话。22 次转发中 21 次报告的用量合计 203,164 tokens。首次变式过于接近原题，后续追问也出现过一次对反事实表述的误读。[题面、反馈与已知限制](实施记录-闭卷对话练到会.md) |
 | 论文和 Skill | 已用 Agentero 0.16.2 的独立 Vault 导入一篇 90 页论文，Reader 落盘的 PDF 与原件一致。经工作台 PDF/OCR 处理得到 1,951 个可定位位置，从书库打开后读回了标题和作者。仅含元数据的条目可按原 ID 补 PDF。启用带读 Skill 后，真实 OpenCode 向受控模型传入其指令，回读实验方法与结果，交付两条可点击引用并请学习者解释差异。设置中覆盖安装、启用、停用与移除。验收目录为 `docs/evidence/local-agent-extensions-20261119/`。[导入与使用](本机论文与教学Skill.md) |

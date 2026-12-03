@@ -18,7 +18,7 @@ fn cc1_tool_policy_changes_preserve_sent_message_prefix() {
             &messages, &mut fragments, &b, &mut ActiveToolResultLedger::default(), None,
             COMPACTION_CONSUMPTION_WRAPPER, &registry, &profile, ToolPermissions::default(),
             &exposure, ArtifactExposureContext::no_overlay(),
-            if step == 0 { EvidenceState::Unlocated } else { EvidenceState::KnownLids },
+            &TurnEvidenceLedger { evidence_state: if step == 0 { EvidenceState::Unlocated } else { EvidenceState::KnownLids }, ..Default::default() },
             &[], None, false, None, None,
             None, None,
         ).unwrap();
@@ -96,7 +96,7 @@ fn teaching_presentation_stable_schema_waits_for_accepted_design() {
             &messages, &mut ContextFragmentLedger::default(), &b,
             &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER,
             &registry, &profile, ToolPermissions::default(), &exposure,
-            ArtifactExposureContext::no_overlay(), EvidenceState::KnownLids,
+            ArtifactExposureContext::no_overlay(), &TurnEvidenceLedger { evidence_state: EvidenceState::KnownLids, ..Default::default() },
             &[], None, false, tutor.as_ref(), None,
             None, None,
         ).unwrap();
@@ -137,7 +137,7 @@ fn teaching_presentation_design_changes_preserve_native_and_react_prefix() {
         let (_, plan) = build_sample_request(
             &messages, &mut fragments, &b, &mut ActiveToolResultLedger::default(), None,
             COMPACTION_CONSUMPTION_WRAPPER, &registry, &profile, ToolPermissions::default(),
-            &exposure, ArtifactExposureContext::no_overlay(), EvidenceState::KnownLids,
+            &exposure, ArtifactExposureContext::no_overlay(), &TurnEvidenceLedger { evidence_state: EvidenceState::KnownLids, ..Default::default() },
             &[], None, false, Some(&tutor), None,
             None, None,
         ).unwrap();
@@ -281,7 +281,7 @@ fn teaching_presentation_reuses_focused_design_and_preserves_review() {
             &new_session(), &mut ContextFragmentLedger::default(), &b,
             &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER,
             &registry, &profile, ToolPermissions::default(), &exposure,
-            ArtifactExposureContext::no_overlay(), EvidenceState::KnownLids,
+            ArtifactExposureContext::no_overlay(), &TurnEvidenceLedger { evidence_state: EvidenceState::KnownLids, ..Default::default() },
             &[], authoring, false, Some(&tutor), None,
             None, None,
         ).unwrap();
@@ -1567,7 +1567,7 @@ fn presentation_sampling_pressure_rebases_runtime_context_without_dropping_turn_
         fragments.upsert(ContextFragment::new("agent.learner_context",FragmentScope::Dynamic,Role::System,state,FragmentSensitivity::Private)).unwrap();
         let before=raw.clone();
         let (_,plan)=build_sample_request(&raw,&mut fragments,&b,&mut results,None,COMPACTION_CONSUMPTION_WRAPPER,&registry,&profile,
-            ToolPermissions::default(),&exposure,ArtifactExposureContext::no_overlay(),EvidenceState::Unlocated,&[],None,false,None,None, None, None).unwrap();
+            ToolPermissions::default(),&exposure,ArtifactExposureContext::no_overlay(),&TurnEvidenceLedger::default(),&[],None,false,None,None, None, None).unwrap();
         let count=plan.input.iter().filter(|message|message.content.as_deref().is_some_and(|text|text.starts_with("runtime_state_snapshot.v1\n"))).count();
         assert_eq!(raw,before);
         assert!(plan.active_context.fits);

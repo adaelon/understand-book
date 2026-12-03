@@ -70,11 +70,26 @@ export interface ModelTestResult {
   model_config_id: string;
 }
 
+export interface MagpieRoute {
+  id: string;
+  native_tools?: boolean;
+  images?: boolean;
+  context_window_tokens?: number;
+  output_token_limit?: number;
+}
+
+export interface MagpieProbeResult {
+  status: 'ready' | 'empty' | 'unreachable' | 'denied' | 'invalid';
+  http_status?: number;
+  models: MagpieRoute[];
+}
+
 /** Both native and HTTP hosts supply the same settings operations to the editor. */
 export interface ModelSettingsClient {
   load(): Promise<ModelSettingsStatus>;
   save(input: ModelSettings): Promise<ModelSettingsStatus>;
   test(modelConfigId: string, input?: ModelSettings): Promise<ModelTestResult>;
+  probeMagpie?(input: { service_id?: string; api_key?: string }): Promise<MagpieProbeResult>;
   listModels?(service: ModelServiceSettings, protocol: ModelApiProtocol): Promise<{ models: string[]; has_more: boolean }>;
 }
 

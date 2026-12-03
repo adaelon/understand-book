@@ -1,6 +1,6 @@
 # 在本机 Reader 导入论文和教学 Skill
 
-在本机 Reader 打开一本书，从问答区的 Agent 选择框打开“管理我的 Agent”。“工作区教学 Skill”使用当前学习工作区。单独打开书时，Skill 随该书保存。
+在本机 Reader 打开一本书，打开“设置 → 书库与工具”。“工作区教学 Skill”使用当前学习工作区。单独打开书时，Skill 随该书保存。
 
 ## 从 Agentero 选取论文
 
@@ -32,7 +32,7 @@ understand-book paper metadata <材料ID> --json
 
 ## 用教学 Skill 带读
 
-在“工作区教学 Skill”输入含有 `SKILL.md` 的目录绝对路径，或公共 GitHub 仓库中该目录的页面链接，点击“导入 Skill”。Reader 将目录和随附资源复制到当前范围，显示名称和说明。点击“启用”，再向选定的 Agent 提问。启用的指令和资源目录会随新回合传入。支持工作区 Skill 发现的 Agent 也可以从其工作目录下的 `.agents/skills` 读取。
+在“工作区教学 Skill”输入含有 `SKILL.md` 的目录绝对路径，或公共 GitHub 仓库中该目录的页面链接，点击“导入 Skill”。Reader 将目录和随附资源复制到当前范围，显示名称和说明。点击“启用”，再向 Reader 提问。Reader 在新回合读取当前范围启用的指令及其引用的随附文本。
 
 可以先导入本仓库的实证论文带读示例，打开一篇有方法和结果的论文，选中描述结论的一段，问“研究者比较了什么？请带我核对差异”。示例要求 Agent 回读两处证据并等待学习者解释。停用后再开始新回合，该 Skill 的指令会从传入上下文移除。移除操作删除当前范围安装的副本。[实证论文带读示例](examples/read-empirical-paper/SKILL.md)
 

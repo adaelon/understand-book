@@ -33,14 +33,14 @@ const display = computed(() => props.turns.map(turn => {
   const draft = !turn.outcome && turn.draft?.view ? turn.draft.view : null;
   const view = turn.outcome?.answer_view ?? draft;
   const parts: AgentAnswerPart[] = view?.parts?.length ? view.parts : turn.outcome?.answer ? [{ kind: 'markdown', text: turn.outcome.answer }] : [];
-  return { turn, parts, isDraft: !!draft, display: answerDisplayParts(parts, view?.sources ?? [], false, !!answerItem(turn)),
+  return { turn, parts, isDraft: !!draft, display: answerDisplayParts(parts, view?.sources ?? [], { canOpen: !!answerItem(turn), sourcePlacement: 'inline' }),
     pendingSummaryHtml: turn.pendingBoardEdit?.summary ? renderMarkdown(turn.pendingBoardEdit.summary) : '' };
 }));
 function sourceClick(turn: BoardDiscussionTurn, parts: AgentAnswerPart[], event: MouseEvent) {
-  const anchor = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-answer-source-index]');
+  const anchor = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-answer-source-indices]');
   const item = answerItem(turn);
   if (!anchor || !item) return;
-  const part = parts[Number(anchor.dataset.answerSourceIndex)];
+  const part = parts[Number(anchor.dataset.answerSourceIndices)];
   if (part?.kind === 'sources' && part.source_ref_ids[0]) emit('source', item.item_id, part.source_ref_ids[0], anchor);
 }
 function onScroll() {

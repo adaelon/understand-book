@@ -379,6 +379,24 @@ impl LearningStore {
         rows.map(|row| row.map_err(storage)).collect()
     }
 
+    /// Bound the original chat and source revision before applying the history limit.
+    pub fn recent_reading_events(&self, binding: &TeachingBinding, kind: TeachingFact, selected: Option<&str>) -> Result<Vec<TeachingEvent>, ToolError> {
+        let kind = serde_json::to_value(kind).map_err(storage)?;
+        let mut query = self.connection.prepare("SELECT d.event FROM teaching_trace d
+            WHERE d.learning_workspace_id=?1 AND json_extract(d.event,'$.binding.chat_session_id')=?2
+            AND json_extract(d.event,'$.binding.source_id')=?3 AND json_extract(d.event,'$.binding.source_revision')=?4
+            AND json_extract(d.event,'$.kind')=?5 AND json_extract(d.event,'$.binding.turn_id')!=?6
+            AND (?7 IS NULL OR d.event_id=?7 OR json_extract(d.event,'$.binding.turn_id')=?7 OR json_extract(d.event,'$.payload.origin_turn_id')=?7)
+            AND (?5!='usage_observed' OR json_extract(d.event,'$.payload.usage.kind')='user_message')
+            AND (?5!='teach_back_delivered' OR NOT EXISTS(SELECT 1 FROM learning_evidence n WHERE n.learning_workspace_id=d.learning_workspace_id
+                AND json_extract(n.evidence,'$.supersedes')='interpretation:'||d.event_id
+                AND json_extract(n.evidence,'$.delivery_ref') IS NOT d.event_id))
+            ORDER BY d.seq DESC LIMIT 12").map_err(storage)?;
+        let rows = query.query_map(params![self.workspace_scope, binding.chat_session_id, binding.source_id,
+            binding.source_revision, kind.as_str(), binding.turn_id, selected], |row| row.get::<_,String>(0)).map_err(storage)?;
+        rows.map(|row| serde_json::from_str(&row.map_err(storage)?).map_err(storage)).collect()
+    }
+
     pub fn teaching_expression_interpretations(&self, fact: &str) -> Result<Vec<crate::learning_evidence::LearningEvidence>, ToolError> {
         let mut query=self.connection.prepare("SELECT evidence FROM learning_evidence e
             WHERE e.learning_workspace_id=?2 AND (json_extract(e.evidence,'$.action_ref')=?1

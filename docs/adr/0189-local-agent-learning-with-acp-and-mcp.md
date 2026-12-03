@@ -1,6 +1,6 @@
 # ADR-0189 开源本地版接入读者自己的 Agent
 
-2026-11-19 · **已接受，本地版已接入。** [切片方案与实施记录](../切片方案-本机Agent接入与跨入口学习.md)
+2026-11-19 · **部分修订：外部客户端经访客 `book_mcp`、个人 CLI/MCP 接入继续有效；书内 ACP（「我的 Agent」）已由 2026-11-26 [ADR-0194](0194-resident-only-reading-and-local-model-gateway.md) 决定下线（待随[新切片方案](../切片方案-书内原生引擎收敛与首用体验提速.md) S1 移除代码）。** [原切片方案与实施记录](../切片方案-本机Agent接入与跨入口学习.md)
 
 读者可以在 Reader 中划住一段话，请自己已登录的 Agent 查证，也可以在这个 Agent 里说“接着学昨天那一段”，回到同一份材料、笔记和学习任务。**本地宿主通过 ACP 驱动读者选择的 Agent，公共 Reader 统一提供学习现场、工具和记录。** 这将已有的 Agent 教学决策权扩展到外部执行的 Agent。读者仍可选择内置 Agent 和自配模型。[原生学习环境](0119-agent-native-learning-environment-and-teaching-agency.md) · [双发行边界](0187-open-source-desktop-and-cloud-editions.md)
 

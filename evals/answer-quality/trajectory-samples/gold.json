@@ -1,0 +1,14 @@
+{
+  "source": "docs/evidence/resident-reading-companion-20261127/candidate-03-follow-local/answer.md",
+  "answer_file": "gold.md",
+  "claims": [
+    {
+      "kind": "gold",
+      "quote": "假设美国多发了相当于一百亿美元的钞票，欧洲国家手里攒着这些美元；按当时三十五美元一盎司算，这就是三亿多盎司黄金的索取权",
+      "usd": "10000000000",
+      "usd_per_oz": "35",
+      "more_than_oz": "300000000",
+      "less_than_oz": "400000000"
+    }
+  ]
+}

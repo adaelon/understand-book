@@ -15,6 +15,7 @@ pub(crate) mod question;
 mod continuity;
 mod closed_book;
 mod teach_back;
+mod reading_note;
 pub(crate) use closed_book::{invalid_decision as invalid_closed_book_decision, CLOSED_BOOK_DECISION_INVALID};
 mod corrections;
 mod grounding;
@@ -751,9 +752,74 @@ fn prepare_observation(state: &PrivateBookContext<'_>, turn: &AgentTurnRef, requ
         context["response_language"]=request["response_language"].clone();
     }
     attach_current_input(interaction, request, &mut context);
+    if runtime::tutor::ordinary_observation(&context) {
+        let focus_ref = response.as_ref().and_then(|delivery| delivery.payload.pointer("/move/target/focus_ref"))
+            .and_then(Value::as_str);
+        let (preceding, compare) = adjacent_reading_turns(state, turn, &binding, &context, focus_ref)?;
+        if preceding > 0 {
+            context["adjacent_reading_turns"] = json!(preceding);
+            context["compare_adjacent_obstacle"] = json!(compare);
+        }
+        let observations = reading_note::observations(state, &binding, request, &events)?;
+        if !observations.is_empty() { context["reading_observations"] = json!(observations); }
+    }
     events.push(TeachingEvent { event_id:format!("binding:{}",turn.turn_id),binding,kind:TeachingFact::TurnBound,
         causal_refs:vec![],payload:context.clone(),occurred_at:now.into() });
     Ok(FrozenTeachingPreparation { learning_workspace_id: state.learning_workspace_id.map(str::to_owned), context:Some(context),events })
+}
+
+/// Count the actual adjacent exchanges while the asynchronous observer may
+/// still be working. The resident can compare their words in chat history.
+fn adjacent_reading_turns(state: &PrivateBookContext<'_>, current: &AgentTurnRef,
+    binding: &TeachingBinding, context: &Value, focus_ref: Option<&str>) -> Result<(usize, bool), ToolError> {
+    let Some(session) = state.user.agent_history.sessions.iter().find(|s| s.id == current.session_id)
+        else { return Ok((0, false)) };
+    let log = state.user.session_store.as_ref().and_then(|s| s.logs.get(&current.session_id));
+    let mut count = 0;
+    let mut compare = false;
+    for turn in session.turns.iter().rev().filter(|t| t.user_turn_ordinal < current.user_turn_ordinal).take(2) {
+        if turn.status != AgentAssistantStatus::Completed || turn.outcome.as_ref().is_none_or(|o| o.incomplete) { break; }
+        let prepared = turn.domain.local_preparation.as_ref()
+            .or_else(|| turn.admission_input.as_ref().map(|f| &f.teaching))
+            .or_else(|| log?.projection.inputs.get(&turn.turn_id).map(|f| &f.teaching));
+        let stored;
+        let old = match prepared.and_then(|p| p.context.as_ref()) {
+            Some(context) => context,
+            None => {
+                let Some(event) = bound(state, &turn.turn_id)? else { break };
+                stored = event;
+                &stored.payload
+            }
+        };
+        if !runtime::tutor::ordinary_observation(old)
+            || old["binding"]["source_id"] != binding.source_id
+            || old["binding"]["source_revision"] != binding.source_revision
+            || old["current_request"].as_str().is_none_or(|s| s.trim().is_empty()) { break; }
+        if count == 0 && context["current_request"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+            let old_topic = old.pointer("/knowledge_focus/reference");
+            let new_topic = context.pointer("/knowledge_focus/reference");
+            let follows_turn = context.pointer("/current_action/answer_ref/turn_id").and_then(Value::as_str);
+            if !old_topic.zip(new_topic).is_some_and(|(a, b)| a != b)
+                && follows_turn.is_none_or(|id| id == turn.turn_id) {
+                let store = state.user.learning_store_for_workspace(state.learning_workspace_id)?;
+                let mut interpreted = false;
+                for evidence in store.evidence_for_expression(&session.id, &turn.turn_id)? {
+                    if evidence.source_id != binding.source_id || evidence.source_revision != binding.source_revision
+                        || store.evidence_is_superseded(&evidence.evidence_id)? { continue; }
+                    let Some(previous_focus) = evidence.target.as_ref().and_then(|t| t.focus_ref.as_deref()) else { continue };
+                    interpreted = true;
+                    if !evidence.understanding.difficulties.is_empty() && focus_ref.is_none_or(|f| f == previous_focus) {
+                        compare = true;
+                        break;
+                    }
+                }
+                // Before observation completes, use the latest two real expressions.
+                compare |= !interpreted;
+            }
+        }
+        count += 1;
+    }
+    Ok((count, compare))
 }
 
 fn uninterpreted_facts(state: &PrivateBookContext<'_>, binding: &TeachingBinding, recent: &[TeachingEvent]) -> Result<Value, ToolError> {
@@ -2183,6 +2249,8 @@ pub(crate) fn accept_hypothesis_with_assistance(state: &PrivateBookContext<'_>, 
         let help = store.teaching_event(id)?;
         let delivered = matches!(help.kind, TeachingFact::MessageDelivered | TeachingFact::HelpDisplayed)
             || (help.kind == TeachingFact::TeachBackDelivered && frozen_help.contains(id))
+            || (help.kind == TeachingFact::Displayed && help.payload["action"] == "teach_back"
+                && help.binding.chat_session_id == binding.chat_session_id && frozen_help.contains(id))
             || help.kind == TeachingFact::UsageObserved && help.payload["usage"]["kind"] == "assistant_delivery";
         let same_frozen_course = if frozen_help.contains(id) && help.binding.tutor_session_id != binding.tutor_session_id {
             let original = event(state, &format!("binding:{}", binding.turn_id))?;

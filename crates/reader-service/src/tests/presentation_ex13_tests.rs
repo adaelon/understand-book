@@ -233,7 +233,7 @@ fn ex13_follow_up_write_requires_an_exact_base_or_explicit_new_object() {
     // Storage/intent test: seed the existing host receipt; browser behavior is unchanged.
     port.previewed.insert(
         candidate_id.clone(),
-        runtime::presentation_preview::REQUIRED_PREVIEW_ENVIRONMENTS.iter().map(|(name,_)|(*name).to_owned()).collect(),
+        crate::presentation_author::CandidatePreviews::tested_viewports(),
     );
     let delivered = author(
         &mut port,
@@ -265,7 +265,7 @@ fn ex13_follow_up_write_requires_an_exact_base_or_explicit_new_object() {
     assert!(author(&mut port, json!({"operation":"deliver","candidate_id":id})).is_err());
     port.previewed.insert(
         id.clone(),
-        runtime::presentation_preview::REQUIRED_PREVIEW_ENVIRONMENTS.iter().map(|(name,_)|(*name).to_owned()).collect(),
+        crate::presentation_author::CandidatePreviews::tested_viewports(),
     );
     let independent = author(&mut port, json!({"operation":"deliver","candidate_id":id}))
         .unwrap()

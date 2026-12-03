@@ -72,17 +72,100 @@ impl ModelAdapter for Supplement {
 }
 
 fn publish_rust(f:&Fixture)->PublishedBookRef {
+    publish_text(f, "cross-book-rust", RUST_SOURCE)
+}
+
+fn publish_text(f: &Fixture, id: &str, text: &str) -> PublishedBookRef {
     let dir=tempfile::tempdir().unwrap();
-    let mut base=multi_leaf_base("cross-book-rust",1);
-    for node in &mut base.lid_nodes {node.span.end=RUST_SOURCE.encode_utf16().count();}
-    let book=Book::new(base,RUST_SOURCE);
+    let mut base=multi_leaf_base(id,1);
+    for node in &mut base.lid_nodes {node.span.end=text.encode_utf16().count();}
+    let book=Book::new(base,text);
     super::tutor_tests::t15_foundation(dir.path(),&book);
-    std::fs::write(dir.path().join("source.txt"),RUST_SOURCE).unwrap();
+    std::fs::write(dir.path().join("source.txt"),text).unwrap();
     super::tutor_tests::t15_close(dir.path(),&book,"pass1",&["base.json","source.txt"]);
     let mut library=f.access.library.lock().unwrap();
     let reference=library.publish(dir.path()).unwrap().reference;
     library.grant("A",&reference).unwrap();
     reference
+}
+
+#[test]
+fn mixed_unmarked_answer_reopens_both_publications_without_explain_back() {
+    const PRIMARY: &str = "值的所有者负责释放这个值占用的内存。";
+    const REFERENCE: &str = "共享借用允许读取值而不取得所有权。";
+    const ANSWER: &str = "所有者负责释放内存。借用者可以读取这个值，释放内存的责任仍由原所有者承担。";
+    let f = Fixture::new();
+    let primary = publish_text(&f, "ownership-main", PRIMARY);
+    let reference = publish_rust(&f);
+    let cited = reference.clone();
+    f.access.runs.configure_fake(move || {
+        let tool = |id: &str, name: &str, args: Value| AssistantTurn {
+            provider_continuation: None, text: None, usage_total_tokens: Some(5),
+            tool_calls: vec![runtime::ToolCall { id: id.into(), name: name.into(), arguments: args.to_string() }],
+        };
+        Box::new(ChatStubAdapter::scripted(vec![
+            tool("main-read", "book.text", json!({"lid":"1.1"})),
+            tool("main-present", "source.present", json!({"quote":PRIMARY})),
+            tool("discover", "tool.search", json!({"task":"Find supplementary reference-book source material",
+                "required_capabilities":["source_read"],"scope":"corpus","operation":"read_source","effect_mode":"read_only","max_results":3})),
+            tool("catalog", "library.list", json!({})),
+            tool("reference-read", "library.read", json!({"operation":"text","published_book_ref":cited,"lid":"1.1"})),
+            tool("reference-present", "source.present", json!({"published_book_ref":cited,"quote":REFERENCE})),
+            AssistantTurn { provider_continuation: None, text: Some(ANSWER.into()), tool_calls: vec![], usage_total_tokens: Some(5) },
+        ]))
+    });
+    let w = f.create(&f.a, &primary, "page");
+    let w = f.action(&f.a, &w, "page", "chat/new", json!({}));
+    let path = format!("/api/workspaces/{}/agent/runs", w["workspace_id"].as_str().unwrap());
+    let mut request = Fixture::stamp(&w, "page");
+    request["session_id"] = w["selected_chat"].clone();
+    request["client_request_id"] = json!("mixed-unmarked");
+    request["message"] = json!("请结合参考书说明所有权和共享借用的关系。");
+    let (status, receipt) = f.call(&f.a, "POST", &path, request);
+    assert_eq!(status, 202, "{receipt}");
+    assert!(f.access.runs.run_one(&f.access).unwrap());
+
+    let handle = f.access.users.lock().unwrap().get("A", "now").unwrap();
+    let bindings = {
+        let mut user = handle.lock().unwrap();
+        let (history, _) = crate::session_store::load_chat_storage(&user.history_path).unwrap();
+        user.agent_history = history;
+        let turn = &user.agent_history.sessions[0].turns[0];
+        assert_eq!(turn.status, AgentAssistantStatus::Completed, "{}", json!(turn));
+        assert_eq!(turn.source_bindings.len(), 2, "{}", json!(turn));
+        turn.source_bindings.clone()
+    };
+    let w = f.get(&f.a, &w);
+    let chat = f.action(&f.a, &w, "page", "chat/history", json!({}));
+    let turn = &chat["result"]["current"]["turns"][0];
+    assert_eq!(turn["turn_id"], receipt["turn_id"]);
+    assert_eq!(turn["can_explain_back"], false);
+    let view = &turn["outcome"]["answer_view"];
+    assert_eq!(view["parts"], json!([{"kind":"markdown","text":ANSWER}]));
+    assert_eq!(view["sources"].as_array().unwrap().len(), 2);
+    for (publication, quote) in [(&primary, PRIMARY), (&reference, REFERENCE)] {
+        let binding = bindings.iter().find(|b| b.book_id == publication.book_id).unwrap();
+        assert!(view["sources"].as_array().unwrap().iter().any(|s| s["source_ref_id"] == binding.source_ref_id));
+        let source = json!({"turn_id":turn["turn_id"],"source_ref_id":binding.source_ref_id});
+        let resolved = f.action(&f.a, &w, "page", "agent/source.resolve", source.clone());
+        assert_eq!(resolved["result"]["highlighted_quote"], quote);
+        let reading = f.action(&f.a, &w, "page", "agent/source.read", json!({"source":source,"include_outline":true}));
+        assert_eq!(reading["result"]["published_book_ref"], json!(publication));
+        assert!(reading["result"]["segments"].as_array().unwrap().iter().any(|s|
+            !s["highlights"].as_array().unwrap().is_empty() && s["text"].as_str().unwrap().contains(quote)));
+        assert_eq!(reading["reader"], w["reader"]);
+    }
+    let mut retry = Fixture::stamp(&w, "page");
+    retry.as_object_mut().unwrap().extend(json!({"session_id":w["selected_chat"],"client_request_id":"mixed-explain",
+        "expression_id":"mixed-explain","operation_id":"initial","entry_action":"explain_back","message":"借用没有转移所有权。",
+        "expected_chat_head":turn["turn_id"],"answer_ref":{"turn_id":turn["turn_id"]}}).as_object().unwrap().clone());
+    let (status, error) = f.call(&f.a, "POST", &path, retry);
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(error["error_code"], "INTERACTION_INVALID", "{error}");
+    if std::env::var_os("UB_KEEP_T12_BROWSER_FIXTURE").is_some() {
+        println!("T12_BROWSER_FIXTURE {}", json!({"service_root":f.root.keep(),"workspace_id":w["workspace_id"],
+            "turn_id":turn["turn_id"],"primary":primary,"reference":reference}));
+    }
 }
 
 fn supplement(f:&Fixture,w:&Value,reference:&PublishedBookRef,message:&str,key:&str,extra:Value)->(Value,Supplement) {

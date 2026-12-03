@@ -1827,7 +1827,7 @@ fn start_server_with_initial_models(
                         }
                         if personal {
                             let reply = match profile_root.as_deref() {
-                                Some(root) => crate::local_agent_turn::route(&state, root, Req {
+                                Some(root) => crate::local_reader_tools::route(&state, root, Req {
                                     method: &method, url: path, body: &body, now: &request_now,
                                 }),
                                 None => Reply { status:404, body:"{}".into() },
@@ -1881,7 +1881,7 @@ fn start_server_with_initial_models(
                             }
                             continue;
                         }
-                        if matches!(api_url.as_str(), "/model-settings" | "/model-settings/test" | "/model-settings/catalog") {
+                        if matches!(api_url.as_str(), "/model-settings" | "/model-settings/test" | "/model-settings/catalog" | "/model-settings/magpie") {
                             let result: Result<serde_json::Value,String> = if api_url.ends_with("/test") && method=="POST" {
                                 serde_json::from_str::<crate::model_settings::ModelTestRequest>(&body).map_err(|e|e.to_string()).and_then(|request| {
                                     let settings=crate::model_settings::prepare_test_settings(review_coordinator.settings_snapshot(),request.input)?;
@@ -1890,6 +1890,9 @@ fn start_server_with_initial_models(
                             } else if api_url=="/model-settings/catalog" && method=="POST" {
                                 serde_json::from_str(&body).map_err(|e| e.to_string()).and_then(|input|
                                     crate::model_catalog::list(review_coordinator.settings_snapshot().as_ref(), input))
+                            } else if api_url=="/model-settings/magpie" && method=="POST" && address.ip().is_loopback() {
+                                serde_json::from_str(&body).map_err(|e| e.to_string()).and_then(|input|
+                                    crate::model_catalog::magpie(review_coordinator.settings_snapshot().as_ref(), input))
                             } else if api_url=="/model-settings" && method=="GET" {
                                 Ok(review_coordinator.settings_status())
                             } else if api_url=="/model-settings" && method=="POST" {
@@ -2251,7 +2254,7 @@ fn is_api_url(url: &str) -> bool {
         || path.starts_with("/local-agent/")
         || path.starts_with("/personal/")
         || path == "/learning-task"
-        || matches!(path, "/model-settings" | "/model-settings/test" | "/model-settings/catalog")
+        || matches!(path, "/model-settings" | "/model-settings/test" | "/model-settings/catalog" | "/model-settings/magpie")
         || path.starts_with("/books/")
         || path.starts_with("/reader/")
         || path.starts_with("/memory/")
@@ -2548,16 +2551,21 @@ mod tests {
     }
 
     #[test]
-    fn local_agent_routes_require_profile_owner_and_same_origin() {
+    fn local_reader_tools_require_profile_owner_and_same_origin() {
         let root = tempfile::tempdir().unwrap();
         let config = || ServerHostConfig::desktop(root.path().join("library"), root.path().join("dist"));
         let memory = root.path().join("memory/memory.json");
         let running = start_server_with_memory_path(config(), memory.clone()).unwrap();
-        let url = format!("{}/api/local-agent/settings", running.url);
+        for path in ["settings", "permission"] {
+            let reply = ureq::post(&format!("{}/api/local-agent/{path}", running.url)).set("Origin", &running.url)
+                .send_json(json!({})).unwrap_err();
+            assert!(matches!(reply, ureq::Error::Status(404, _)));
+        }
+        let url = format!("{}/api/personal/connection", running.url);
         let settings: serde_json::Value = ureq::get(&url).set("Origin", &running.url).call().unwrap().into_json().unwrap();
-        assert!(settings["agents"].is_array());
+        assert_eq!(settings["enabled"], false);
         let forbidden = ureq::post(&url).set("Origin", "https://other.example")
-            .send_json(json!({"action":"select","id":null})).unwrap_err();
+            .send_json(json!({"action":"revoke"})).unwrap_err();
         assert!(matches!(forbidden, ureq::Error::Status(403, _)));
         assert_eq!(crate::local_profile::active_url(root.path()).unwrap().as_deref(), Some(running.url.as_str()));
         assert!(start_server_with_memory_path(config(), memory.clone()).is_err());
@@ -3449,6 +3457,7 @@ mod tests {
         assert!(is_api_url("/api/profile/manifest"));
         assert!(is_api_url("/api/model-settings"));
         assert!(is_api_url("/api/model-settings/test"));
+        assert!(is_api_url("/api/model-settings/magpie"));
         assert!(is_api_url("/model-settings"));
         assert!(is_api_url("/build_intent/status"));
         assert!(is_api_url("/api/build_intent/artifacts"));

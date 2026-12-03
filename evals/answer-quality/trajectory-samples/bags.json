@@ -1,0 +1,30 @@
+{
+  "source": "docs/evidence/explanation-density-20261126-s3-01/runs/baseline/BAG/2/answer.md",
+  "answer_file": "bags.md",
+  "claims": [
+    {
+      "kind": "bag",
+      "quote": "P(R)=\\underbrace{\\tfrac16+\\tfrac16}_{\\text{甲的红球}}+\\underbrace{\\tfrac16}_{\\text{乙的红球}}=\\tfrac12",
+      "quantity": "b_red",
+      "value": "1/6"
+    },
+    {
+      "kind": "bag",
+      "quote": "P(R)=\\underbrace{\\tfrac16+\\tfrac16}_{\\text{甲的红球}}+\\underbrace{\\tfrac16}_{\\text{乙的红球}}=\\tfrac12",
+      "quantity": "red",
+      "value": "1/2"
+    },
+    {
+      "kind": "bag",
+      "quote": "再看分子 $P(A\\cap R)=\\tfrac16+\\tfrac16=\\tfrac13$，它只是这个世界里属于甲的那一份。两者相除 $\\tfrac{1/3}{1/2}=\\tfrac23$，意思是“红球结果中甲占了多少”。",
+      "quantity": "a_red",
+      "value": "1/3"
+    },
+    {
+      "kind": "bag",
+      "quote": "再看分子 $P(A\\cap R)=\\tfrac16+\\tfrac16=\\tfrac13$，它只是这个世界里属于甲的那一份。两者相除 $\\tfrac{1/3}{1/2}=\\tfrac23$，意思是“红球结果中甲占了多少”。",
+      "quantity": "posterior",
+      "value": "2/3"
+    }
+  ]
+}

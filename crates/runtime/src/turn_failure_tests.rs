@@ -71,7 +71,7 @@ fn tutor_tb2_final_request_keeps_mission_scoped_to_active_teaching() {
             Message::user("Explain this fully; do not ask me to answer first.")];
         let (_, plan) = build_sample_request(&messages, &mut ContextFragmentLedger::default(), &b,
             &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER, &registry, &profile,
-            ToolPermissions::default(), &exposure, ArtifactExposureContext::no_overlay(), EvidenceState::UserProvided,
+            ToolPermissions::default(), &exposure, ArtifactExposureContext::no_overlay(), &TurnEvidenceLedger { evidence_state: EvidenceState::UserProvided, ..Default::default() },
             &[], None, false, Some(&tutor), None, None, None).unwrap();
         let text = serde_json::to_string(&plan.ordered_messages()).unwrap();
         let ids: Vec<_> = plan.instruction_assets.iter().map(|a| a.asset_id.as_str()).collect();
@@ -164,7 +164,7 @@ fn tutor_tc2a_presentation_guidance_follows_discovery_phase_and_delivery() {
     let sample = |state: &ToolExposureState, authoring: Option<&crate::presentation_author::PresentationAuthoringContext>, finished, context: &serde_json::Value| {
         build_sample_request(&new_session(), &mut ContextFragmentLedger::default(), &b,
             &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER, &registry, &profile,
-            ToolPermissions::default(), state, ArtifactExposureContext::no_overlay(), EvidenceState::UserProvided,
+            ToolPermissions::default(), state, ArtifactExposureContext::no_overlay(), &TurnEvidenceLedger { evidence_state: EvidenceState::UserProvided, ..Default::default() },
             &[], authoring, finished, Some(context), None, None, None).unwrap()
     };
     let (initial_exposure, initial) = sample(&exposure, None, false, &tutor);

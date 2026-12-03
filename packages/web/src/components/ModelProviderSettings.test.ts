@@ -19,7 +19,7 @@ function configured(): ModelSettingsStatus {
 function client(initial = configured()): ModelSettingsClient & { load: ReturnType<typeof vi.fn>; save: ReturnType<typeof vi.fn>; test: ReturnType<typeof vi.fn> } {
   return {
     load: vi.fn().mockResolvedValue(initial),
-    save: vi.fn(async (settings: ModelSettings) => ({ configured: true, source: 'settings', settings: { ...settings, revision: settings.revision + 1 } })),
+    save: vi.fn(async (settings: ModelSettings) => ({ configured: true, source: 'settings' as const, settings: { ...settings, revision: settings.revision + 1 } })),
     test: vi.fn(async (model_config_id: string) => ({ ok: true, message: 'generated', model_config_id })),
   };
 }

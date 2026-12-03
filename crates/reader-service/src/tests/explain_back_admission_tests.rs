@@ -4,7 +4,7 @@ pub(crate) fn original_answer(state: &mut AppState) -> AgentTurnRef {
     cited_answer(state, json!({"message":"Why include stopped time?", "question_quote":quote()}))
 }
 
-fn cited_answer(state: &mut AppState, input: Value) -> AgentTurnRef {
+pub(crate) fn cited_answer(state: &mut AppState, input: Value) -> AgentTurnRef {
     let original = prepare(state, input);
     let range = EvidenceRange { start_lid: "1.1".into(), end_lid: "1.2".into(), ranges: vec![] };
     let source = state.workspace.book.resolve_source(&range, "en", None).unwrap();
@@ -108,4 +108,65 @@ fn explain_back_admission_rejects_media_cross_book_missing_citations_and_changed
     state.workspace.book = Arc::new(Book::new(state.workspace.book.base.clone(), &format!("{SOURCE}\nNew edition")));
     let err = validate_agent_input(&mut state.user, &state.workspace, &request.to_string()).err().unwrap();
     assert!(err.body.contains("INTERACTION_STALE"));
+}
+
+#[test]
+fn plain_prose_dialogue_hook_keeps_explain_back_and_direct_answer_escape_unlocked() {
+    let deliver_hooked_answer = |state: &mut AppState| -> AgentTurnRef {
+        let original = prepare(state, json!({"message":"Why include stopped time?", "question_quote":quote()}));
+        let range = EvidenceRange { start_lid: "1.1".into(), end_lid: "1.2".into(), ranges: vec![] };
+        let source = state.workspace.book.resolve_source(&range, "en", None).unwrap();
+        let text = "Average speed divides total distance by full elapsed time, including stops.\n\nIf a rider stops ten minutes longer over the same route, what happens to the denominator—or how would you state this rule in your own words?";
+        let mut answer = super::super::tutor_loop_tests::outcome(None);
+        answer.answer = Some(text.into());
+        let view = answer.answer_view.as_mut().unwrap();
+        view.parts = vec![
+            AgentAnswerPart::Markdown { text: text.into() },
+            AgentAnswerPart::Sources { source_ref_ids: vec!["src".into()] },
+        ];
+        view.sources.push(runtime::orchestrator::AgentAnswerSource { source_ref_id: "src".into(), label: source.label.clone() });
+        answer.source_bindings.push(SourceBinding {
+            source_ref_id: "src".into(),
+            book_id: state.workspace.book.base.book_id.clone(),
+            publication_id: None,
+            source_revision: None,
+            evidence_range: Some(range),
+            evidence_text_digest: source.evidence_text_digest,
+            media: None,
+            music: None,
+            label_snapshot: source.label,
+            preview_snapshot: source.preview,
+        });
+        super::super::tutor_loop_tests::finish(state, &original.turn_ref, &answer);
+        original.turn_ref
+    };
+
+    // Branch 1: Clicking "我来解释一下" on a plain-prose hooked answer remains eligible and pins exact citations.
+    let (_root_a, mut state_a) = fixture(false);
+    let hooked_a = deliver_hooked_answer(&mut state_a);
+    let stored_turn = &state_a.user.agent_history.sessions[0].turns[0];
+    assert!(stored_turn.socratic_question().is_none(), "plain-prose hook must not activate structured socratic banner");
+    assert!(turn_view(&state_a.workspace.book, stored_turn).can_explain_back, "plain-prose hook must keep explain_back eligible");
+    let admitted = validate_agent_input(&mut state_a.user, &state_a.workspace, &explanation(&hooked_a).to_string())
+        .unwrap_or_else(|r| panic!("{}", r.body));
+    assert_eq!(admitted.interaction.as_ref().unwrap().source_bindings[0].start_lid, "1.1");
+
+    // Branch 2 & 3: Replying directly in chat (either reasoning along the hook or asking for a direct full answer)
+    // stays in ordinary_observation without locking socratic_dialogue state.
+    for reply_msg in [
+        "The denominator grows by ten minutes, so average speed drops.",
+        "Just give me the full explanation directly without follow-up questions.",
+    ] {
+        let (_root_b, mut state_b) = fixture(false);
+        let hooked_b = deliver_hooked_answer(&mut state_b);
+        let follow = prepare_agent_chat(
+            &mut state_b,
+            &json!({"session_id": hooked_b.session_id, "message": reply_msg}).to_string(),
+            "1005",
+        )
+        .unwrap_or_else(|r| panic!("{}", r.body));
+        let tutor = follow.tutor.as_ref().unwrap();
+        assert!(runtime::tutor::ordinary_observation(tutor));
+        assert!(tutor["socratic_dialogue"].is_null());
+    }
 }

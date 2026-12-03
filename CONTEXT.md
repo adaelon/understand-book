@@ -657,7 +657,7 @@ runtime 在读者回合开始前从 `GlobalReaderProfile`、当前 `BookReadingS
 
 ## 个人学习连接
 
-读者在本机为自己的 Agent 或 CLI 明确启用的 Reader 入口，绑定可用资料及允许的私人操作。学习记录归读者，可在该范围内从另一个 Agent 接续。书内问答通过 ACP 交给读者选择的 Agent，个人 MCP 和 CLI 提供从外部开始的路径。[ADR-0189](docs/adr/0189-local-agent-learning-with-acp-and-mcp.md)
+读者在本机为自己的 Agent 或 CLI 明确启用的 Reader 入口，绑定可用资料及允许的私人操作。学习记录归读者，可在该范围内从另一个 Agent 接续。书内问答由 Resident 运行。外部客户端经个人 MCP 和 CLI 接续学习。[ADR-0194](docs/adr/0194-resident-only-reading-and-local-model-gateway.md)
 
 ## 三类记忆 (three memory classes)
 读时记忆按可见性分三类 `[ADR-0035]`:**① 世界模型**(公共,可借:route/book.text/citation gate)/ **② 读者私人记忆**(durable + 读者所有:MemoryDocument/GlobalReaderProfile/BookReadingState)/ **③ 访客会话记忆**(ephemeral + 访客交互所有)。③ 不得成为②的证据来源。状态:BOUNDARY_CHANGE(详见 [docs/adr/0035], [docs/adr/0075])。

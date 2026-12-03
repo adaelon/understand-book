@@ -8,7 +8,7 @@ export function requestPurpose(request) {
     : (request?.system ?? []).map(block => block.text ?? '').join('\n');
   const system = [nativeSystem, ...(request?.messages ?? []).filter(m => m.role === 'system' || m.role === 'developer')
     .map(m => typeof m.content === 'string' ? m.content : '')].filter(Boolean).join('\n');
-  if (system.startsWith('source_answer_repair.v5') || system.includes('source_answer_repair.v3')) return 'source_repair';
+  if (/^source_answer_repair\.v\d+\b/.test(system) || system.includes('source_answer_repair.v3')) return 'source_repair';
   if (system.includes('finalization_sampling.v1')) return 'finalization';
   if (system.includes('agent-compaction.generation.v1')) return 'compaction';
   if (system.startsWith('You extract durable reader-profile candidates from resident user turns.')) return 'background_profile_review';

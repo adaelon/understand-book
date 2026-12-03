@@ -128,6 +128,7 @@ fn provider_header_override_and_image_capability_fail_before_transport() {
     config.options.headers.clear();
     config.options.capabilities.images = Some(false);
     let adapter = NativeAdapter::from_config(config);
+    assert_eq!(adapter.model_runtime_profile().supports_images, Some(false));
     let body = json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]});
     assert!(adapter.validate_protocol_request(&body, ApiProtocol::OpenaiChatCompletions).unwrap_err().message.contains("不支持图像"));
 }

@@ -66,6 +66,9 @@ fn direction(text:&str, constraints:&[&str])->WorkspaceGoal {
 fn plan(focus:&str,next:&str)->AssistantTurn {
     turn_calls(vec![call("plan","goal.update",&json!({"operation":"working","focus":focus,"next_move":next}).to_string())])
 }
+fn discover_plan() -> AssistantTurn {
+    turn_calls(vec![call("find-plan", "tool.search", r#"{"task":"goal.update plan this task","required_capabilities":["goal_management"],"scope":"document","operation":"explain","effect_mode":"read_only","max_results":2}"#)])
+}
 fn current_workspace(plan:&AgentRequestPlan)->String {
     plan.input.iter().rev().filter_map(|message|message.content.as_deref())
         .find(|text|text.contains("key=agent.workspace_goal\n")).expect("workspace direction reaches the actual provider request").into()
@@ -84,6 +87,7 @@ fn assert_wire_goal(plan:&AgentRequestPlan,goal:&str) {
 fn w4_deep_learning_prerequisite_plan_returns_to_original_goal() {
     let goal = direction("学习深度学习，能够实现基本模型",&["每天一小时"]);
     let (out,context,requests,updates,plans) = replay("w4-chain-rule",goal.clone(),"反向传播的链式法则没弄懂，先帮我补这里。",vec![
+        discover_plan(),
         plan("补齐复合函数梯度的链式法则连接","回到反向传播，沿计算图应用各局部导数"),
         turn_final("先把复合函数中各局部变化怎样相乘讲清楚，再回到反向传播沿计算图传递梯度。"),
     ]);
@@ -91,9 +95,10 @@ fn w4_deep_learning_prerequisite_plan_returns_to_original_goal() {
     assert!(updates.is_empty());
     assert_eq!(context.workspace_goal.unwrap().goal,goal);
     assert_eq!(plans[0].working.next_move,"回到反向传播，沿计算图应用各局部导数");
-    assert!(current_workspace(&requests[1]).contains("每天一小时"));
-    assert!(requests[1].input.iter().filter_map(|m|m.content.as_deref()).any(|text|text.contains(&plans[0].working.next_move)));
-    assert_wire_goal(&requests[1],&goal.text);
+    let after_plan = requests.last().unwrap();
+    assert!(current_workspace(after_plan).contains("每天一小时"));
+    assert!(after_plan.input.iter().filter_map(|m|m.content.as_deref()).any(|text|text.contains(&plans[0].working.next_move)));
+    assert_wire_goal(after_plan,&goal.text);
 }
 
 #[test]
@@ -101,6 +106,7 @@ fn w4_three_day_exam_constraint_reaches_plan_and_continuation() {
     let goal = direction("系统学习机器学习，包括线性模型、反向传播和无监督学习",
         &["考试只剩三天","考纲只包括线性模型和反向传播，不考无监督学习"]);
     let (out,context,requests,updates,plans) = replay("w4-three-days",goal.clone(),"按我的考纲和时间安排下一步。",vec![
+        discover_plan(),
         plan("优先处理考纲内尚未掌握的反向传播","用一道考纲内的计算题核对薄弱连接，再安排余下两天复习"),
         turn_final("三天内先处理反向传播的薄弱连接，再用一道考纲内计算题决定后续复习深度。"),
     ]);
@@ -121,8 +127,7 @@ fn w4_three_day_exam_constraint_reaches_plan_and_continuation() {
             assert!(prompt.contains(&goal.constraints[1]),"the current narrower syllabus must accompany the broad goal");
             let policy = request.input.iter().filter_map(|message|message.content.as_deref())
                 .find(|text|text.contains("key=agent.workspace_goal_policy\n")).unwrap();
-            for priority_rule in ["latest accepted exam scope","takes precedence","exam requirements","out-of-scope background",
-                "confirmed grading criteria","marks or deductions"] {
+            for priority_rule in ["specific constraints when they narrow the broader goal", "confirmed grading criteria"] {
                 assert!(policy.contains(priority_rule) && prompt.contains(priority_rule),
                     "the scope priority guidance must reach the actual provider: {priority_rule}");
             }
@@ -135,14 +140,14 @@ fn w4_temporary_question_cannot_replace_workspace_direction() {
     let goal = direction("学习深度学习，能够实现基本模型",&[]);
     let user = "临时插问一下咖啡为什么会苦，工作区目标不变。";
     let (out,context,requests,updates,plans) = replay("w4-side-question",goal.clone(),user,vec![
-        plan("回答咖啡苦味这个临时问题","下次继续深度学习的原阶段"),
-        turn_final("咖啡的苦味来自多种苦味物质及烘焙过程的变化。这个插问不改变原来的深度学习目标。"),
+        turn_final("咖啡的苦味来自多种苦味物质及烘焙过程的变化。"),
     ]);
     assert!(!out.incomplete);
     assert!(updates.is_empty());
     assert_eq!(context.workspace_goal.unwrap().goal,goal);
     assert!(out.trace.iter().all(|step| step.tool!="workspace.goal.update"));
-    assert_eq!(plans[0].working.next_move,"下次继续深度学习的原阶段");
+    assert!(plans.is_empty());
+    assert!(!requests[0].tools.iter().any(|tool| tool.name == "goal.update"));
     assert_wire_goal(requests.last().unwrap(),&goal.text);
 }
 
@@ -239,13 +244,23 @@ fn workspace_material_directory_and_cross_material_tools_reach_first_sampling() 
         fn apply_reader<R>(&mut self, operation: impl FnOnce(&mut MemoryStore,&mut Reader) -> R) -> Result<R,ToolError> { self.state.apply_reader(operation) }
         fn reader_input(&mut self, book:&Book, question:&str)->crate::run_context::ReaderInputSnapshot { self.state.reader_input(book,question) }
     }
-    for (workspace, available) in [(true,true),(true,false),(false,true)] {
+    for (workspace, available, observing, discover_library) in [
+        (true,true,false,false), (true,false,false,false), (false,true,false,false),
+        (true,true,true,false), (true,true,true,true),
+    ] {
         let book = book();
         let mut store = MemoryStore::open(tmp(&format!("workspace-material-directory-{workspace}-{available}"))).unwrap();
         let mut reader = Reader::new(&book, DEFAULT_RADIUS);
         let snapshot = default_profile_snapshot(&book,&store,"t0");
-        let adapter = RequestPlanRecordingAdapter::new(vec![turn_final("请从你正在做的题开始。")],vec![]);
+        let mut turns = Vec::new();
+        if discover_library {
+            turns.push(turn_calls(vec![call("find-library", "tool.search", r#"{"task":"library.list other workspace materials","required_capabilities":["source_read"],"scope":"corpus","operation":"read_source","effect_mode":"read_only","max_results":3}"#)]));
+            turns.push(turn_calls(vec![call("directory", "library.list", r#"{"limit":6}"#)]));
+        }
+        turns.push(turn_final("请从你正在做的题开始。"));
+        let adapter = RequestPlanRecordingAdapter::new(turns,vec![]);
         let mut context = RunContext::new(new_session(),OuterConfig::default(),adapter.model_runtime_profile());
+        if observing { context.tutor = Some(json!({"status":"observing"})); }
         if workspace {
             context.workspace_goal = Some(WorkspaceGoalContext { exam_calendar:None,learning_workspace_id:"workspace:course".into(),
                 goal:direction("期末复习",&[]) });
@@ -253,10 +268,18 @@ fn workspace_material_directory_and_cross_material_tools_reach_first_sampling() 
         let mut state = LibraryState {state:BorrowedResidentState {store:&mut store,reader:&mut reader},available,directory_reads:0};
         run_context(&book,&mut state,&adapter,&mut context,&snapshot,&ResidentTurnResources::default(),None,
             &mut EphemeralCompactionCheckpointSink::default(),"从这道题开始","t0").unwrap();
-        let supplied = workspace && available;
-        assert_eq!(state.directory_reads,usize::from(supplied));
+        let supplied = workspace && available && !observing;
+        assert_eq!(state.directory_reads,usize::from(supplied || discover_library));
         let plans = adapter.seen_plans.borrow();
         let first = &plans[0];
+        if observing {
+            assert!(current_workspace(first).contains("期末复习"));
+            assert!(first.tools.iter().any(|tool| tool.name == "tool.search"));
+        }
+        if discover_library {
+            assert!(plans[1].tools.iter().any(|tool| tool.name == "library.list"));
+            assert!(json!(plans.last().unwrap().input).to_string().contains("video-v2"));
+        }
         for name in ["library.list","library.read","library.learning","video.search"] {
             assert_eq!(first.tools.iter().any(|tool|tool.name==name),supplied,"{name}");
         }

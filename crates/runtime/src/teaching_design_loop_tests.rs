@@ -631,33 +631,206 @@ fn exam_workspace(calendar_revision: u32) -> crate::workspace_goal::WorkspaceGoa
 }
 
 #[test]
-fn teaching_writing_rules_reach_each_enabled_main_request_once() {
+fn reading_and_teaching_instructions_follow_the_accepted_surface_through_finalization() {
     let b = book();
+    let evidence = TurnEvidenceLedger::from_seed(&b, vec![EvidenceRange {
+        start_lid: "1.1".into(), end_lid: "1.1".into(), ranges: vec![],
+    }]).unwrap();
     let profile = ModelRuntimeProfile::fallback("shared-writing", ProviderToolProtocol::Native);
     let writing = include_str!("tutor_writing_rules.md");
-    for status in ["practice", "observing", "reference", "paused", "inactive"] {
+    for (status, board) in [("observing", false), ("observing", true), ("practice", false),
+        ("course", false), ("reference", false), ("paused", false), ("inactive", false)] {
         let tutor = serde_json::json!({"status":status,"learner_context":{"current_request":"Explain this relation."}});
-        let registry = resident_tool_registry().with_tutor_context(Some(&tutor));
+        let mut registry = resident_tool_registry().with_tutor_context(Some(&tutor));
+        if !board { registry = registry.without_board_authoring(); }
         let mut exposure = ToolExposureState::default();
-        exposure.activate_tutor();
+        if status != "observing" {
+            exposure.activate_tutor();
+        }
         let messages = vec![Message::system(crate::tutor::instructions(&tutor)), Message::user("Explain this relation.")];
-        let (_, plan) = build_sample_request(&messages, &mut ContextFragmentLedger::default(), &b,
-            &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER, &registry, &profile,
-            ToolPermissions::default(), &exposure, ArtifactExposureContext::no_overlay(), EvidenceState::UserProvided,
-            &[], None, false, Some(&tutor), None, None, None).unwrap();
-        let enabled = usize::from(matches!(status, "practice" | "observing" | "reference"));
-        let occurrences: usize = plan.ordered_messages().iter().filter_map(|message|message.content.as_deref())
-            .map(|content|content.matches(writing).count()).sum();
-        assert_eq!(occurrences, enabled, "{status}: the shared body must reach the actual main request once");
-        assert_eq!(plan.instruction_assets.iter().filter(|asset|asset.asset_id == "resident-agent.tutor.writing").count(), enabled);
-        let explanation_occurrences: usize = plan.ordered_messages().iter().filter_map(|message|message.content.as_deref())
-            .map(|content|content.matches(include_str!("tutor_explanation_principle.md")).count()).sum();
-        assert_eq!(explanation_occurrences, 1, "{status}: the explanation responsibility must reach ordinary and active requests once");
-        assert_eq!(plan.instruction_assets.iter().filter(|asset|asset.asset_id == "resident-agent.teaching.explanation").count(), 1);
-        let starting_point_occurrences: usize = plan.ordered_messages().iter().filter_map(|message|message.content.as_deref())
-            .map(|content|content.matches(crate::agent_prompt::LEARNER_STARTING_POINT).count()).sum();
-        assert_eq!(starting_point_occurrences, 1, "{status}: the learner starting point is independent of Tutor activation");
+        let all_tools = registry.registrations().iter().map(|r| r.spec.name.as_str()).collect::<Vec<_>>();
+        // ADR-0197: ordinary reading without an accepted current_design stays on the
+        // lightweight reading voice across both prose and native board surfaces.
+        let ordinary = status == "observing";
+        for excluded in [&[][..], all_tools.as_slice()] {
+            let (_, plan) = build_sample_request(&messages, &mut ContextFragmentLedger::default(), &b,
+                &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER, &registry, &profile,
+                ToolPermissions::default(), &exposure, ArtifactExposureContext::no_overlay(), &evidence,
+                excluded, None, false, Some(&tutor), None, None, None).unwrap();
+            let occurrences = |body: &str| -> usize {
+                plan.ordered_messages().iter().filter_map(|message| message.content.as_deref())
+                    .map(|content| content.matches(body).count()).sum()
+            };
+            assert_eq!(plan.instruction_assets.iter().filter(|a| a.asset_id == "resident-agent.reading.answer").count(), usize::from(ordinary));
+            assert!(!plan.instruction_assets.iter().any(|a| a.asset_id == "resident-agent.tutor.reading-dialogue"));
+            assert_eq!(plan.instructions.contains(crate::agent_prompt::READING_VOICE), ordinary);
+            if ordinary {
+                for generic in ["resident-agent.policy.evidence-routing", "resident-agent.policy.finish", "resident-agent.policy.goal"] {
+                    assert!(!plan.instruction_assets.iter().any(|asset| asset.asset_id == generic));
+                }
+            }
+            assert_eq!(occurrences(crate::agent_prompt::READING_FROM_SOURCE), usize::from(ordinary));
+            assert_eq!(occurrences(crate::agent_prompt::TEACHING_QUALITY_CONTRACT), usize::from(!ordinary));
+            assert_eq!(occurrences(crate::agent_prompt::EXPLANATION_PRINCIPLE), usize::from(!ordinary));
+            assert_eq!(occurrences(crate::agent_prompt::LEARNER_STARTING_POINT), usize::from(!ordinary));
+            assert_eq!(occurrences(writing), usize::from(!ordinary && matches!(status, "practice" | "course" | "observing" | "reference")));
+        }
     }
+}
+
+#[test]
+fn ordinary_reading_keeps_lightweight_voice_during_presentation_and_board() {
+    let b = book();
+    let evidence = TurnEvidenceLedger::from_seed(&b, vec![EvidenceRange {
+        start_lid: "1.1".into(), end_lid: "1.1".into(), ranges: vec![],
+    }]).unwrap();
+    let profile = ModelRuntimeProfile::fallback("ordinary-visual", ProviderToolProtocol::Native);
+    let tutor = serde_json::json!({"status":"observing","learner_context":{"current_request":"Show how the two quantities change together."}});
+    let messages = vec![Message::system(crate::agent_prompt::BASE_INSTRUCTIONS), Message::user("Show how the two quantities change together.")];
+
+    // 1. Presentation authoring activated in ordinary reading: keeps READING_VOICE + presentation modules, 0 course contracts.
+    let registry = resident_tool_registry().with_tutor_context(Some(&tutor)).without_board_authoring();
+    let mut exposure = ToolExposureState::default();
+    exposure.activate("presentation.author");
+    let (_, pres_plan) = build_sample_request(&messages, &mut ContextFragmentLedger::default(), &b,
+        &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER, &registry, &profile,
+        ToolPermissions::default(), &exposure, ArtifactExposureContext::no_overlay(), &evidence,
+        &[], None, false, Some(&tutor), None, None, None).unwrap();
+    assert!(pres_plan.instructions.contains(crate::agent_prompt::READING_VOICE));
+    assert!(pres_plan.instruction_assets.iter().any(|a| a.asset_id == "resident-agent.reading.answer"));
+    assert!(pres_plan.instruction_assets.iter().any(|a| a.asset_id == "resident-agent.presentation.phase.global"));
+    for heavy in ["resident-agent.teaching.quality", "resident-agent.policy.learner-starting-point",
+        "resident-agent.tutor.writing", "resident-agent.policy.evidence-routing"] {
+        assert!(!pres_plan.instruction_assets.iter().any(|a| a.asset_id == heavy), "unexpected heavy module {heavy}");
+    }
+    assert!(!pres_plan.tools.iter().any(|t| t.name == "tutor.step"));
+
+    // 2. Native board registered in ordinary reading: keeps READING_VOICE + board.author, 0 course contracts.
+    let board_registry = resident_tool_registry().with_tutor_context(Some(&tutor));
+    let (_, board_plan) = build_sample_request(&messages, &mut ContextFragmentLedger::default(), &b,
+        &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER, &board_registry, &profile,
+        ToolPermissions::default(), &ToolExposureState::default(), ArtifactExposureContext::no_overlay(), &evidence,
+        &[], None, false, Some(&tutor), None, None, None).unwrap();
+    assert!(board_plan.instructions.contains(crate::agent_prompt::READING_VOICE));
+    assert!(board_plan.tools.iter().any(|t| t.name == "board.author"));
+    assert!(!board_plan.instruction_assets.iter().any(|a| a.asset_id == "resident-agent.teaching.quality"));
+}
+
+#[test]
+fn reading_material_uses_front_matter_and_current_passage_once_per_sampling() {
+    let question = "接着讲";
+    let tutor = serde_json::json!({"status":"observing", "current_request":question});
+    let registry = resident_tool_registry().with_tutor_context(Some(&tutor)).without_board_authoring();
+    let profile = ModelRuntimeProfile::fallback("reading-material", ProviderToolProtocol::Native);
+    let mut fragments = ContextFragmentLedger::default();
+    let mut sample = |book: &Book, ledger: &TurnEvidenceLedger, expected: Option<&str>| {
+        let (_, plan) = build_sample_request(&[Message::user(question)], &mut fragments, book,
+            &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER, &registry,
+            &profile, ToolPermissions::default(), &ToolExposureState::default(), ArtifactExposureContext::no_overlay(),
+            ledger, &[], None, false, Some(&tutor), None, None, None).unwrap();
+        let material_assets = plan.instruction_assets.iter()
+            .filter(|asset| asset.asset_id.starts_with("resident-agent.reading.material.")).count();
+        assert_eq!(material_assets, usize::from(expected.is_some()));
+        let messages = plan.ordered_messages();
+        for hint in [SPOKEN_MATERIAL, RIGOROUS_MATERIAL] {
+            assert!(hint.chars().count() <= 400);
+            let copies: usize = messages.iter().filter_map(|message| message.content.as_deref())
+                .map(|text| text.matches(hint).count()).sum();
+            assert_eq!(copies, usize::from(expected == Some(hint)));
+        }
+    };
+    let book = Book::new(book_leaves(2).base, "播客文字稿全集 \n\n习题 1.2    ");
+    let mut ledger = TurnEvidenceLedger::default();
+    sample(&book, &ledger, Some(SPOKEN_MATERIAL));
+    let exercise = EvidenceRange { start_lid: "1.2".into(), end_lid: "1.2".into(), ranges: vec![] };
+    ledger.observe_literal_occurrence(exercise.clone());
+    sample(&book, &ledger, Some(SPOKEN_MATERIAL));
+    ledger.observe(exercise);
+    sample(&book, &ledger, Some(RIGOROUS_MATERIAL));
+    sample(&quote_book(), &TurnEvidenceLedger::default(), None);
+
+    let math = optimization_math_book();
+    sample(&math, &TurnEvidenceLedger::default(), None);
+    let leaf = math.source_span("1.9").unwrap().clone();
+    let selected = TurnEvidenceLedger::from_seed(&math, math.selection_evidence(&[leaf])).unwrap();
+    sample(&math, &selected, Some(RIGOROUS_MATERIAL));
+    let (paper, dir) = paper_book("reading-material-profile");
+    sample(&paper, &TurnEvidenceLedger::default(), Some(RIGOROUS_MATERIAL));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reading_from_source_follows_a_real_read_and_keeps_the_current_question() {
+    let b = quote_book();
+    let question = "How did the arrangement work?";
+    let tutor = serde_json::json!({"status":"observing", "current_request":question});
+    let registry = resident_tool_registry().with_tutor_context(Some(&tutor)).without_board_authoring();
+    let profile = ModelRuntimeProfile::fallback("reading-from-source", ProviderToolProtocol::Native);
+    let mut fragments = ContextFragmentLedger::default();
+    let mut evidence = TurnEvidenceLedger::default();
+    let mut messages = vec![Message::system("Saved session instructions."), Message::user(question)];
+    let mut sample = |messages: &[Message], evidence: &TurnEvidenceLedger| {
+        let (_, plan) = build_sample_request(messages, &mut fragments, &b,
+            &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER, &registry,
+            &profile, ToolPermissions::default(), &ToolExposureState::default(), ArtifactExposureContext::no_overlay(),
+            evidence, &[], None, false, Some(&tutor), None, None, None).unwrap();
+        plan.ordered_messages()
+    };
+    let guidance = |message: &Message| message.content.as_deref()
+        .is_some_and(|text| text.starts_with(crate::agent_prompt::READING_FROM_SOURCE));
+    let tool_exchange = |id: &str, name: &str, result: &str| [
+        Message { role: Role::Assistant, content: None, tool_calls: vec![call(id, name, "{}")],
+            tool_call_id: None, provider_continuation: None },
+        Message { role: Role::Tool, content: Some(result.into()), tool_calls: vec![],
+            tool_call_id: Some(id.into()), provider_continuation: None },
+    ];
+    let range = EvidenceRange { start_lid: "1.1".into(), end_lid: "1.1".into(), ranges: vec![] };
+    let default_session = [Message::system(crate::agent_prompt::BASE_INSTRUCTIONS), Message::user(question)];
+    assert!(sample(&default_session, &evidence)[0].content.as_deref().unwrap()
+        .starts_with(crate::agent_prompt::READING_VOICE));
+    let custom_session = sample(&messages, &evidence);
+    assert!(custom_session[0].content.as_deref().unwrap().starts_with("Saved session instructions."));
+    assert!(!custom_session.iter().any(guidance));
+    evidence.observe_literal_occurrence(range.clone());
+    messages.extend(tool_exchange("locate", "book.search_text", "Literal match"));
+    assert!(!sample(&messages, &evidence).iter().any(guidance));
+
+    let quote = b.text("1.1", None).unwrap();
+    evidence.observe(range);
+    messages.extend(tool_exchange("read", "book.text", &quote));
+    let drafted = sample(&messages, &evidence);
+    let guide = drafted.iter().position(guidance).unwrap();
+    assert!(drafted.iter().position(|m| m.tool_call_id.as_deref() == Some("read")).unwrap() < guide);
+    assert_eq!(drafted[guide + 1], Message::user(question));
+    messages.extend(tool_exchange("outline", "book.structure", "Location only"));
+    assert_eq!(sample(&messages, &evidence).iter().filter(|m| guidance(m)).count(), 1);
+    evidence.observe(EvidenceRange { start_lid: "1.2".into(), end_lid: "1.2".into(), ranges: vec![] });
+    messages.extend(tool_exchange("continuation", "book.text", &b.text("1.2", None).unwrap()));
+    let continued = sample(&messages, &evidence);
+    let guide = continued.iter().rposition(guidance).unwrap();
+    assert!(continued.iter().position(|m| m.tool_call_id.as_deref() == Some("continuation")).unwrap() < guide);
+    assert_eq!(continued[guide + 1], Message::user(question));
+    evidence.present(&b, &quote_args(&quote)).unwrap();
+    messages.extend(tool_exchange("citation", "source.present", "Registered passage"));
+    let cited = sample(&messages, &evidence);
+    assert_eq!(cited.iter().filter(|m| guidance(m)).count(), 1);
+    assert_eq!(cited.iter().filter(|m| **m == Message::user(question)).count(), 2);
+    let guide = cited.iter().rposition(guidance).unwrap();
+    assert!(cited.iter().position(|m| m.tool_call_id.as_deref() == Some("citation")).unwrap() < guide);
+    assert_eq!(cited[guide + 1], Message::user(question));
+    assert_eq!(messages.iter().filter(|m| m.role == Role::User).count(), 1);
+
+    let follow = "Which part of my explanation needs work?";
+    let tutor = serde_json::json!({"status":"observing", "current_request":follow, "comparison_reply":true});
+    let (_, plan) = build_sample_request(&[Message::user(follow)], &mut ContextFragmentLedger::default(), &b,
+        &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER, &registry,
+        &profile, ToolPermissions::default(), &ToolExposureState::default(), ArtifactExposureContext::no_overlay(),
+        &TurnEvidenceLedger::default(), &[], None, false, Some(&tutor), None, None, None).unwrap();
+    let follow_messages = plan.ordered_messages();
+    assert!(follow_messages.iter().any(|m| m.content.as_deref().is_some_and(|s|
+        s.starts_with(crate::agent_prompt::READING_AFTER_COMPARISON))));
+    assert!(!follow_messages.iter().any(guidance));
+    assert!(!crate::tutor::instructions(&tutor).contains("comparison_reply"));
 }
 
 #[test]
@@ -701,9 +874,9 @@ fn text_review_checks_sources_and_preserves_verified_work_without_author_teachin
     assert_eq!(captured["frozen_input"]["learning_purpose"], "understand");
     assert_eq!(captured["frozen_input"]["has_board_context"], true,
         "direct board text keeps its board scope in the actual factual review request");
-    assert!(adapter.seen_review_instructions.borrow()[0].contains("读过原文或调用 source.present 不能代替正文实际附引用"));
+    assert!(adapter.seen_review_instructions.borrow()[0].contains("calling source.present without attaching the marker in text does not satisfy citation"));
     assert!(captured.get("local_design").is_none(), "the factual reviewer must not inherit the author's claim of having explained the relationship");
-    assert_eq!(adapter.seen_review_instructions.borrow()[0], crate::tutor::text_review_instructions());
+    assert_eq!(adapter.seen_review_instructions.borrow()[0], format!("{}\n\n{}", crate::tutor::text_review_instructions(), crate::tutor::REVIEW_BOARD_ADDENDUM));
     assert_eq!(adapter.seen_review_instructions.borrow()[0].matches(include_str!("tutor_explanation_principle.md")).count(), 0,
         "explanation sufficiency is judged by the isolated explanation reviewer");
     assert!(crate::tutor::retain_grounded_review_work(&mut review, &source).is_empty());

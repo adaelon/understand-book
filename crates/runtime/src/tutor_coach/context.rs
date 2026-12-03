@@ -106,6 +106,11 @@ fn observation_input(input: &Value) -> Value {
         "music_question", "video_question", "workspace_goal", "publication"] {
         if let Some(value) = input.get(field) { view.insert(field.into(), value.clone()); }
     }
+    // Reader notes guide the speaker. The observer works from the original
+    // expressions and their actual help receipts, including earlier turns.
+    if let Some(teaching) = view.get_mut("teaching_context").and_then(Value::as_object_mut) {
+        teaching.remove("reading_observations");
+    }
     // teaching_context is frozen when the learner submits. turn_facts,
     // actual_delivery and current_design also contain work done afterwards;
     // observation_facts already supplies the original learner facts and help.

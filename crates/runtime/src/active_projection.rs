@@ -44,7 +44,18 @@ impl ActiveModelProjection {
             return false;
         };
         let mut input = Vec::with_capacity(self.input.len() + suffix_len);
-        input.extend(self.input.iter().filter(|message| !is_turn_context(message)).cloned());
+        let mut decision_messages_left = 0;
+        for message in &self.input {
+            if decision_messages_left > 0 {
+                decision_messages_left -= 1;
+            } else if let Some(count) = crate::context_fragment::decision_message_count(message) {
+                // A decision can contain plain reader text. Its envelope owns
+                // those messages, even when their words also occur in the chat.
+                decision_messages_left = count;
+            } else if !is_turn_context(message) {
+                input.push(message.clone());
+            }
+        }
         input.extend_from_slice(&plan.input[boundary..]);
         plan.input = input;
         true
@@ -156,6 +167,9 @@ mod tests {
         first.input.push(Message::system("runtime_state_snapshot.v1\nold-state"));
         first.input.push(Message::system("sampling_guidance.v1\nold-workflows"));
         first.input.push(Message::user("context_fragment.v1\nkey=reader.source_cache\nscope=turn_frozen\nold-source"));
+        first.input.push(Message::system("runtime_decision_messages.v1\nmessage_count=2\n"));
+        first.input.push(Message::system(crate::agent_prompt::READING_FROM_SOURCE));
+        first.input.push(Message::user("first"));
         let saved = ActiveModelProjection::capture_request(&first, raw.len(), Some("route"), None, &Default::default()).unwrap();
         let mut next_raw = raw.clone(); next_raw.push(Message::user("follow up"));
         let mut next = AgentRequestPlan::for_agent_turn(profile(), &next_raw, &[]);

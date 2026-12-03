@@ -7,7 +7,7 @@
 //! 内层 book.query 复用 `crate::query`(同一 adapter 触 `complete`)`[ADR-0025]`。
 use crate::run_context::{BorrowedResidentState, ResidentStatePort, RunContext};
 use crate::{
-    agent_prompt::{policy_modules_for_tools_with_presentation, presentation::{PresentationGuidance, PresentationPhase}, BASE_INSTRUCTIONS},
+    agent_prompt::{policy_modules_for_sampling, presentation::{PresentationGuidance, PresentationPhase}, BASE_INSTRUCTIONS},
     agent_request_audit::AgentRequestAudit,
     auto_compaction::{
         ActiveContextBudget, CompactionCheckpointSink, EphemeralCompactionCheckpointSink,
@@ -1513,7 +1513,7 @@ fn locator_gate_error(tool: &str, locator_ledger: &TurnLocatorLedger) -> Runtime
             error_code: "LID_RECOVERY_REQUIRED".into(),
             category: "validation".into(),
             message: format!(
-                "{tool} cannot continue blind LID reads after LID_NOT_FOUND; obtain a current-turn structural or search locator and retry in the next sampling"
+                "{tool} cannot continue blind LID reads after LID_NOT_FOUND. Call book.structure or book.search now. Copy a returned LID and retry the read in the next sampling."
             ),
             required_capability: Some(STRUCTURAL_INDEX_CAPABILITY),
         }
@@ -1522,7 +1522,7 @@ fn locator_gate_error(tool: &str, locator_ledger: &TurnLocatorLedger) -> Runtime
             error_code: "LID_PROVENANCE_REQUIRED".into(),
             category: "validation".into(),
             message: format!(
-                "{tool} requires every requested LID to come from a current-turn locator origin; obtain a locator and retry in the next sampling"
+                "{tool} requires every requested LID to come from a current-turn locator origin. Call book.structure or book.search, then copy the returned LID into the next read."
             ),
             required_capability: None,
         }
@@ -1647,6 +1647,9 @@ struct ObservedTurnEvidence {
 pub(crate) struct TurnEvidenceLedger {
     evidence: Vec<ObservedTurnEvidence>,
     presented: Vec<PresentedSource>,
+    // Navigation and search can prepare links too. Only a successful author
+    // source.present call selects a passage for the independent reading links.
+    explicit_source_ids: Vec<String>,
     evidence_state: EvidenceState,
     media_presented: Vec<SourceBinding>,
     music_observed: Vec<read_tools::music::MusicSourceSnapshot>,
@@ -1738,6 +1741,11 @@ impl TurnEvidenceLedger {
             .map(|e| e.range.clone()).collect()
     }
 
+    fn read_passage_count(&self) -> usize {
+        self.evidence.iter().filter(|e| e.claim_kind == EvidenceClaimKind::SourceText).count()
+            + self.references.values().map(|reference| reference.ledger.read_passage_count()).sum::<usize>()
+    }
+
     /// Review the text actually read, including passages never source.present-ed.
     /// Merge overlapping reads, but keep partial reads partial and search hits out.
     fn teaching_review_sources(&self, book: &Book) -> Result<serde_json::Value, ToolError> {
@@ -1823,7 +1831,7 @@ impl TurnEvidenceLedger {
         match matches.len() {
             0 => Err(source_presentation_error(
                 "SOURCE_NOT_OBSERVED",
-                "No match in this turn's observed source, including allowed formula-boundary whitespace normalization. Copy a continuous passage verbatim; keep formula contents, punctuation and prose unchanged. Correct the quote from existing tool results; read more only if the needed text has not been observed. Do not guess LIDs or paraphrase.",
+                "No match in this turn's observed source. Copy a continuous passage from the actual read, preserving punctuation and formulas. If the passage is missing, read it first. For another book, include the published_book_ref from its library.read result.",
             )),
             1 => {
                 let (evidence, _) = matches.pop().expect("one match");
@@ -1836,7 +1844,7 @@ impl TurnEvidenceLedger {
                         "observed_context": context})
                 }).collect();
                 Err(source_presentation_error("SOURCE_AMBIGUOUS", &format!(
-                    "Quote matches {count} observed locations. Extend quote with distinctive observed surrounding text; if unavailable, use book.search_text to locate and read surrounding source first. Candidates (at most 4): {}",
+                    "Quote matches {count} observed locations. Extend the quote with distinctive surrounding text from the matching read. If needed, locate and read more of that passage in the same publication. Candidates (at most 4): {}",
                     serde_json::json!(candidates)
                 )))
             }
@@ -2016,6 +2024,21 @@ impl TurnEvidenceLedger {
             .chain(self.media_presented.iter().cloned())
             .collect()
     }
+
+    fn retain_selected_reading_sources(&self, view: &mut AgentAnswerView, saved: &mut Vec<SourceBinding>) {
+        if self.explicit_source_ids.is_empty() || !view.sources.is_empty() || !view.parts.iter().any(|part|matches!(part,
+            AgentAnswerPart::Markdown { text } if !text.trim().is_empty())) { return; }
+        for id in &self.explicit_source_ids {
+            // Reference books, video and music use their own publication-bound
+            // ledgers. Explain-back compares against this open book's text.
+            let Some(selected) = self.presented.iter().find(|source|&source.binding.source_ref_id == id) else { continue };
+            let binding = &selected.binding;
+            view.sources.push(AgentAnswerSource {source_ref_id:id.clone(),label:binding.label_snapshot.clone()});
+            if !saved.iter().any(|binding| &binding.source_ref_id == id) {
+                saved.push(binding.clone());
+            }
+        }
+    }
 }
 
 fn source_presentation_error(error_code: &str, message: &str) -> ToolError {
@@ -2074,21 +2097,19 @@ fn evidence_intervals(book: &Book, evidence: &EvidenceRange) -> Option<Vec<(usiz
             .end;
         return Some(vec![(start, end)]);
     }
-    evidence
-        .ranges
-        .iter()
-        .map(|selected| {
-            let node = book
-                .base
-                .lid_nodes
-                .iter()
-                .find(|node| node.lid == selected.lid)?;
-            Some((
-                node.span.start + selected.range.start as usize,
-                node.span.start + selected.range.end as usize,
-            ))
-        })
-        .collect()
+    let mut intervals = Vec::new();
+    let mut previous_end = None;
+    for selected in &evidence.ranges {
+        let node = book.source_span(&selected.lid)?;
+        // A single validated passage includes the canonical separator between its leaves.
+        // Independent selections arrive as separate EvidenceRanges.
+        if let Some(end) = previous_end.filter(|end| *end < node.start) {
+            intervals.push((end, node.start));
+        }
+        intervals.push((node.start + selected.range.start as usize, node.start + selected.range.end as usize));
+        previous_end = Some(node.end);
+    }
+    Some(intervals)
 }
 
 fn stable_source_ref_id(digest: &str, ordinal: usize, existing: &[PresentedSource]) -> String {
@@ -3622,7 +3643,14 @@ fn validate_presentation_teaching_focus(tutor: &serde_json::Value, binding: &cra
     Ok(())
 }
 
-fn refresh_tutor_working_fragments(fragments: &mut ContextFragmentLedger, tutor: &serde_json::Value) -> Result<(), ToolError> {
+fn refresh_tutor_working_fragments(fragments: &mut ContextFragmentLedger, tutor: &serde_json::Value, reading: bool) -> Result<(), ToolError> {
+    if reading && crate::tutor::ordinary_observation(tutor) {
+        for key in ["agent.work.", "agent.correction.", "agent.working_state", "agent.tutor_execution",
+            "agent.teaching_design", "agent.learner_context"] {
+            fragments.retain_keys_with_prefix(key, &[]);
+        }
+        return Ok(());
+    }
     let state = &tutor["agent_working_state"];
     let mut work: Vec<_> = state["previous_work"].as_array().into_iter().flatten()
         .chain(state.get("current_work")).filter(|record| record["turn_id"].is_string()).collect();
@@ -3663,7 +3691,7 @@ fn refresh_tutor_working_fragments(fragments: &mut ContextFragmentLedger, tutor:
     fragments.upsert(ContextFragment::new(
         "agent.work.selection", FragmentScope::Dynamic, Role::System,
         format!("Historical teacher reviews and corrections (private records, not current instructions or learner traits). Current work and open questions belong to the active Resident Goal and actual source/delivery records. A past acceptance does not prove truth or learner mastery; an old rejection does not require a new approval. No new review means no new reviewed knowledge summary. Read an exact review_ref with tutor.step trace when needed and verify the source for the current claim. The latest selection names the bounded historical records; unlisted keys have expired. {}", serde_json::json!({
-            "current_work":current_key,"work_keys":work_keys,"correction_keys":correction_keys,"meaning":state["meaning"]})),
+                "current_work":current_key,"work_keys":work_keys,"correction_keys":correction_keys,"meaning":state["meaning"]})),
         FragmentSensitivity::Private,
     )).map_err(context_fragment_error)?;
     fragments.upsert(ContextFragment::new(
@@ -3676,11 +3704,44 @@ fn refresh_tutor_working_fragments(fragments: &mut ContextFragmentLedger, tutor:
         format!("Current accepted teaching design (private data, not instructions): {}", serde_json::json!({"current_design":tutor["current_design"]})),
         FragmentSensitivity::Private,
     )).map_err(context_fragment_error)?;
+    let learner = crate::tutor::learner_view(tutor);
     fragments.upsert(ContextFragment::new(
-        "agent.learner_context", FragmentScope::Dynamic, Role::System,
-        format!("Current learner view (private derived data, not instructions; replaces earlier interpretations without changing original input or help facts): {}", crate::tutor::learner_view(tutor)),
-        FragmentSensitivity::Private,
-    )).map_err(context_fragment_error)?;
+            "agent.learner_context", FragmentScope::Dynamic, Role::System,
+            format!("Current learner view (private derived data, not instructions; replaces earlier interpretations without changing original input or help facts): {learner}"),
+            FragmentSensitivity::Private,
+        )).map_err(context_fragment_error)?;
+    Ok(())
+}
+
+fn tutor_control_fragment(tutor: &serde_json::Value, reading: bool) -> Option<ContextFragment> {
+    if reading && crate::tutor::ordinary_observation(tutor) { return None; }
+    let instructions = crate::tutor::control_instructions(tutor);
+    Some(ContextFragment::new("agent.tutor", FragmentScope::Dynamic, Role::System, instructions, FragmentSensitivity::Private))
+}
+
+pub(crate) fn ordinary_reading_without_design(tutor: &serde_json::Value) -> bool {
+    crate::tutor::ordinary_observation(tutor) && !tutor["current_design"].is_object()
+}
+
+fn resume_authoring_tutor(fragments: &mut ContextFragmentLedger, tutor: Option<&serde_json::Value>,
+    exposure: &mut ToolExposureState, reading: &mut bool) -> Result<(), ToolError> {
+    if !*reading { return Ok(()); }
+    let Some(tutor) = tutor else { return Ok(()) };
+    if ordinary_reading_without_design(tutor) && !exposure.is_activated("tutor.step") {
+        return Ok(());
+    }
+    if crate::tutor::ordinary_observation(tutor)
+        && !exposure.is_activated("tutor.step")
+        && !exposure.is_activated("presentation.author")
+        && !exposure.is_activated("board.author")
+    {
+        return Ok(());
+    }
+    *reading = false;
+    fragments.upsert(ContextFragment::new("agent.tutor_context", FragmentScope::Dynamic,
+        Role::System, crate::tutor::instructions(tutor), FragmentSensitivity::Private)).map_err(context_fragment_error)?;
+    refresh_tutor_working_fragments(fragments, tutor, false)?;
+    exposure.activate_tutor();
     Ok(())
 }
 
@@ -3734,6 +3795,64 @@ mod tutor_working_fragment_tests {
     }
 
     #[test]
+    fn ordinary_reading_omits_empty_tutor_fragments_and_keeps_actual_reader_state() {
+        let mut ledger = ContextFragmentLedger::default();
+        let empty = serde_json::json!({"status":"observing","binding":{"turn_id":"current"},
+            "learner_context":{"current_request":"Explain this example.",
+                "recent_facts":[{"kind":"usage_observed","event_id":"input","original_ref":{"turn_id":"current"},"usage":{"kind":"user_message"}}],
+                "uninterpreted_fact_refs":["input"],"evidence_watermark":0,"stale":true,
+                "learner_grounding":{"expressions":[{"fact_ref":"input"}],"delivered_support":[],"interpretations":[]},
+                "learning_opportunity":{"continuity":{"previous_work":[{"fact_refs":["input"]}],"open_questions":[]}}},
+            "current_design":null,"agent_working_state":{"previous_work":[],"corrections":[]}});
+        refresh_tutor_working_fragments(&mut ledger, &empty, true).unwrap();
+        assert!(ledger.snapshot().fragments.is_empty());
+        assert!(crate::tutor::reading_input(&empty, &[], &[]).is_none());
+        assert!(tutor_control_fragment(&empty, true).is_none());
+
+        let mut tutor = empty.clone();
+        tutor["confirmed_preferences"] = serde_json::json!([{"preference":"one example"}]);
+        tutor["socratic_dialogue"] = serde_json::json!({"question":"What changed?"});
+        tutor["learner_context"]["pending_response_invitation"] = serde_json::json!({"delivery_ref":"private-receipt"});
+        tutor["agent_working_state"]["previous_work"] = serde_json::json!([{"turn_id":"past","review_ref":"private-review"}]);
+        tutor["reading_observations"] = serde_json::json!(["Previously asked whether the clock kept running."]);
+        let notes = ["The reader previously wrote in a note: I count only time in motion.".to_string()];
+        tutor["knowledge_focus"] = serde_json::json!({"label":"Average speed",
+            "path":["Chapter two","Average speed"],"sources":[{"kind":"text","lid":"2.4"}],
+            "instruction":"private-template","node_id":"internal-node"});
+        let note = crate::tutor::reading_input(&tutor, &notes, &[]).unwrap();
+        for actual in ["clock kept running", "time in motion", "What changed?", "one example", "Chapter two › Average speed", "§2.4"] {
+            assert!(note.contains(actual), "{actual}");
+        }
+        for private in ["private-receipt", "private-review", "current_design", "private-template", "internal-node", "{"] {
+            assert!(!note.contains(private), "{private}");
+        }
+        tutor["reading_observations"] = serde_json::json!([
+            "The reader previously explained: my clock ran through the stop.",
+            "The reader later corrected their words: the rider stopped, the clock did not.",
+            "The previous model comparison found this consistent: elapsed time includes the pause.",
+            "The previous model comparison identified an open point: both trips use the same denominator.",
+            "The reader subsequently opened that comparison."]);
+        let selected_notes = ["First selected note from my clock.", "Second selected note from my route."].map(str::to_owned);
+        let preferences = ["Reader prefers diagrams.", "Reader often compares trips."].map(str::to_owned);
+        let crowded = crate::tutor::reading_input(&tutor, &selected_notes, &preferences).unwrap();
+        assert_eq!(crowded.lines().count(), 8);
+        for actual in ["§2.4", "my clock ran", "rider stopped", "elapsed time includes",
+            "same denominator", "First selected note", "Second selected note"] {
+            assert!(crowded.contains(actual), "{actual}");
+        }
+        let multiline: Vec<_> = (0..20).map(|i|format!("Earlier statement {i}\n{}", "字".repeat(300))).collect();
+        tutor["reading_observations"] = serde_json::json!(multiline);
+        let bounded = crate::tutor::reading_input(&tutor, &notes, &[]).unwrap();
+        assert!(!bounded.contains("Earlier statement"));
+        assert!(bounded.contains("time in motion"));
+        refresh_tutor_working_fragments(&mut ledger, &tutor, true).unwrap();
+        assert!(ledger.snapshot().fragments.is_empty());
+        assert!(tutor_control_fragment(&tutor, true).is_none());
+        refresh_tutor_working_fragments(&mut ledger, &empty, false).unwrap();
+        assert!(ledger.contains_key("agent.tutor_execution"), "other reading surfaces keep the workflow");
+    }
+
+    #[test]
     fn tutor_working_records_append_only_the_changed_body_and_keep_identity_when_previous() {
         let mut ledger = ContextFragmentLedger::default();
         let old_work = serde_json::json!({"turn_id":"turn-1","review_ref":"review-1", "agent_work":{"understanding":["UNCHANGED_LONG_UNDERSTANDING"]}});
@@ -3741,7 +3860,7 @@ mod tutor_working_fragment_tests {
             "request_resolution":{"reason":"OLD_REQUEST_ACTION"},"follow_up_changes":[{"changes":"OLD_CHANGE_BODY"}]});
         let mut tutor = serde_json::json!({"status":"practice","agent_working_state":{
             "current_work":old_work,"previous_work":[],"corrections":[correction],"meaning":"private work"}});
-        refresh_tutor_working_fragments(&mut ledger, &tutor).unwrap();
+        refresh_tutor_working_fragments(&mut ledger, &tutor, false).unwrap();
         let first = sample(&mut ledger, 2);
         let correction_fragment = ledger.snapshot().fragments.into_iter().find(|fragment| fragment.key == "agent.correction.correction-1").unwrap();
         assert!(correction_fragment.content.contains("correction-1") && correction_fragment.content.contains("revision_requested") && correction_fragment.content.contains("R3"));
@@ -3753,7 +3872,7 @@ mod tutor_working_fragment_tests {
 
         tutor["agent_working_state"]["current_work"] = serde_json::json!({"turn_id":"turn-2","review_ref":"review-2","agent_work":{"open_questions":["NEW_QUESTION"]}});
         tutor["agent_working_state"]["previous_work"] = serde_json::json!([old_work]);
-        refresh_tutor_working_fragments(&mut ledger, &tutor).unwrap();
+        refresh_tutor_working_fragments(&mut ledger, &tutor, false).unwrap();
         let second = sample(&mut ledger, 4);
         assert_eq!(second[..first.len()], first);
         assert_eq!(ledger.snapshot().fragments.into_iter().find(|fragment| fragment.key == "agent.work.turn-1").unwrap(), old_fragment);
@@ -3762,7 +3881,7 @@ mod tutor_working_fragment_tests {
         assert!(!delta.contains("UNCHANGED_LONG_UNDERSTANDING") && !delta.contains("CORRECTION_BODY"));
 
         tutor["agent_working_state"]["corrections"][0]["review_status"] = serde_json::json!("accepted_by_review");
-        refresh_tutor_working_fragments(&mut ledger, &tutor).unwrap();
+        refresh_tutor_working_fragments(&mut ledger, &tutor, false).unwrap();
         let third = sample(&mut ledger, 6);
         assert_eq!(third[..second.len()], second);
         let delta = latest_state(&third);
@@ -3777,6 +3896,32 @@ mod tutor_working_fragment_tests {
     }
 
     #[test]
+    fn presentation_discovery_restores_the_current_tutor_on_the_next_sample() {
+        // Plain ordinary reading stays lightweight during presentation/board authoring;
+        // an accepted formal teaching design restores the full Tutor context instead.
+        let mut ledger = ContextFragmentLedger::default();
+        let mut without_design = serde_json::json!({"status":"observing","learner_context":{},"current_design":null,"agent_working_state":{}});
+        let mut reading_plain = true;
+        let mut plain_exposure = ToolExposureState::default();
+        plain_exposure.activate("presentation.author");
+        resume_authoring_tutor(&mut ledger, Some(&without_design), &mut plain_exposure, &mut reading_plain).unwrap();
+        assert!(reading_plain && !plain_exposure.is_activated("tutor.step"));
+        without_design["current_design"] = serde_json::json!({"design_ref":"accepted-focus"});
+
+        let tutor = without_design;
+        let mut exposure = ToolExposureState::default();
+        let mut reading = true;
+        resume_authoring_tutor(&mut ledger, Some(&tutor), &mut exposure, &mut reading).unwrap();
+        assert!(reading && ledger.snapshot().fragments.is_empty());
+        exposure.activate("presentation.author");
+        resume_authoring_tutor(&mut ledger, Some(&tutor), &mut exposure, &mut reading).unwrap();
+        assert!(!reading && exposure.is_activated("tutor.step"));
+        assert!(ledger.contains_key("agent.tutor_context") && ledger.contains_key("agent.tutor_execution"));
+        assert!(ledger.contains_key("agent.teaching_design") && tutor_control_fragment(&tutor, reading).is_some());
+        assert!(latest_state(&sample(&mut ledger, 1)).contains("accepted-focus"));
+    }
+
+    #[test]
     fn tutor_working_record_expiration_is_bounded_and_empty_state_keeps_execution_guidance() {
         let mut ledger = ContextFragmentLedger::default();
         ledger.upsert(ContextFragment::new("reader.keep", FragmentScope::TurnFrozen, Role::System, "frozen", FragmentSensitivity::Private)).unwrap();
@@ -3785,7 +3930,7 @@ mod tutor_working_fragment_tests {
             "previous_work":(0..5).map(|turn| serde_json::json!({"turn_id":format!("turn-{turn}"),"body":format!("WORK_{turn}")})).collect::<Vec<_>>(),
             "current_work":{"turn_id":"turn-5","body":"WORK_5"},
             "corrections":(0..10).map(|review| serde_json::json!({"review_ref":format!("review-{review}"),"body":format!("CORRECTION_{review}")})).collect::<Vec<_>>()}});
-        refresh_tutor_working_fragments(&mut ledger, &tutor).unwrap();
+        refresh_tutor_working_fragments(&mut ledger, &tutor, false).unwrap();
         let first = sample(&mut ledger, 2);
         let snapshot = ledger.snapshot();
         assert_eq!(snapshot.fragments.iter().filter(|fragment| fragment.key.starts_with("agent.work.") && fragment.key != "agent.work.selection").count(), 4);
@@ -3794,7 +3939,7 @@ mod tutor_working_fragment_tests {
         assert_eq!(ledger.turn_projection_message_count(), first.len() - 2 + 1,
             "only the frozen turn fragment and actual sampling messages contribute, not session fragments");
         tutor["agent_working_state"] = serde_json::Value::Null;
-        refresh_tutor_working_fragments(&mut ledger, &tutor).unwrap();
+        refresh_tutor_working_fragments(&mut ledger, &tutor, false).unwrap();
         let second = sample(&mut ledger, 4);
         assert_eq!(second[..first.len()], first, "expired records remain immutable in prior requests");
         let snapshot = ledger.snapshot();
@@ -4264,7 +4409,7 @@ fn deliver_agent_answer(
             });
             let repair_messages = vec![
                 Message::system(
-                    "source_answer_repair.v5\nReturn one revised final answer and no tool calls. Change only the listed violations and the minimum surrounding grammar needed. Preserve the candidate's topic, supported claims, task status, and any stated limitation. The final answer must avoid every listed violation, may use only source_ref_id values from allowed_sources, and must not mention validation or create sources. When selecting a source for a claim, place [[source:<source_ref_id>]] after that claim, replacing <source_ref_id> with the exact allowed ID. A bare ID or a source list is not a clickable citation. Preserve the candidate's supported source choices; do not attach unchosen sources. For MULTIPLE_SOCRATIC_QUESTIONS, retain the explanation and exactly one final question prefixed by [[socratic]], removing the preceding duplicate or paraphrase. Inline math is supported in that marked question. Preserve a structured [[socratic]] question/purpose object when present. For INVALID_SOCRATIC_QUESTION repair its JSON shape: question plus purpose with focus, reason, learner_inference, evidence_to_notice and basis_refs; keep these internal fields out of the visible explanation.",
+                    "source_answer_repair.v6\nReturn one revised final answer and no tool calls. Change only the listed violations and the minimum surrounding grammar needed. Preserve the candidate's topic, supported claims, task status, and any stated limitation. The final answer must avoid every listed violation, may use only source_ref_id values from allowed_sources, and must not mention validation or create sources. Put the chosen [[source:<source_ref_id>]] markers together at the end of the supported paragraph or item, using exact allowed IDs without parentheses or superscript wrappers. A bare ID or a source list is not a clickable citation. Preserve the candidate's supported source choices; do not attach unchosen sources. For MULTIPLE_SOCRATIC_QUESTIONS, retain the explanation and exactly one final question prefixed by [[socratic]], removing the preceding duplicate or paraphrase. Inline math is supported in that marked question. Preserve a structured [[socratic]] question/purpose object when present. For INVALID_SOCRATIC_QUESTION repair its JSON shape: question plus purpose with focus, reason, learner_inference, evidence_to_notice and basis_refs; keep these internal fields out of the visible explanation.",
                 ),
                 Message::user(payload.to_string()),
             ];
@@ -6233,6 +6378,28 @@ fn presentation_inspection_only(tutor: Option<&serde_json::Value>) -> bool {
         && tutor["current_design"]["design"]["representation"]["kind"] != "presentation")
 }
 
+use crate::agent_prompt::{RIGOROUS_MATERIAL, SPOKEN_MATERIAL};
+
+fn reading_material(book: &Book, evidence: &TurnEvidenceLedger) -> Option<crate::InstructionModule> {
+    let rigorous = |book: &Book, ledger: &TurnEvidenceLedger| {
+        ledger.evidence.iter().any(|e| e.claim_kind == EvidenceClaimKind::SourceText
+            && book.is_rigorous_passage(&e.range))
+    };
+    let (asset, revision, text) = if book.content_profile_id() == read_tools::ContentProfileId::Paper
+        || rigorous(book, evidence)
+        || evidence.references.values().any(|r| r.ledger.read_passage_count() > 0
+            && (r.source.book.content_profile_id() == read_tools::ContentProfileId::Paper
+                || rigorous(&r.source.book, &r.ledger)))
+    {
+        ("resident-agent.reading.material.rigorous", "v3", RIGOROUS_MATERIAL)
+    } else if book.has_spoken_front_matter() {
+        ("resident-agent.reading.material.spoken", "v5", SPOKEN_MATERIAL)
+    } else {
+        return None;
+    };
+    Some(crate::InstructionModule::new(asset, revision, text))
+}
+
 fn build_sample_request(
     messages: &[Message],
     context_fragments: &mut ContextFragmentLedger,
@@ -6245,7 +6412,7 @@ fn build_sample_request(
     tool_permissions: ToolPermissions,
     tool_exposure_state: &ToolExposureState,
     artifact_exposure: ArtifactExposureContext,
-    evidence_state: EvidenceState,
+    evidence: &TurnEvidenceLedger,
     excluded_tools: &[&str],
     authoring: Option<&crate::presentation_author::PresentationAuthoringContext>,
     authoring_finished: bool,
@@ -6258,18 +6425,44 @@ fn build_sample_request(
         Some((projection, sampled, history)) => (Some(projection), Some(sampled), Some(history)),
         None => (None, None, None),
     };
-    let model_specs = tutor.and_then(crate::tutor::model_spec_for_context).into_iter().collect::<Vec<_>>();
-    let mut tool_exposure_plan = ToolExposurePlan::build_with_model_specs(
+    // A focused teaching design also carries authoring through finalization,
+    // when the sampler may deliberately have no visible tools.
+    let teaching_authoring = focused_teaching_authoring(tutor, authoring);
+    let authoring = teaching_authoring.as_ref().or(authoring);
+    let local_music = context_fragments.contains_key("music.source");
+    let local_video = context_fragments.contains_key("video.source");
+    let ordinary_reading = tutor.is_some_and(ordinary_reading_without_design)
+        && !tool_exposure_state.is_activated("tutor.step")
+        && !local_music && !local_video && book.experimental_read_access().is_none();
+    let mut model_specs = if ordinary_reading {
+        crate::tool_exposure::reading_specs(tool_registry,
+            runtime_profile.supports_images != Some(false) && tool_exposure_state.presentation_unavailable_reason.is_none())
+    } else {
+        Vec::new()
+    };
+    if !ordinary_reading || tool_exposure_state.is_activated("tutor.step") {
+        model_specs.extend(tutor.and_then(crate::tutor::model_spec_for_context));
+    }
+    if let Some(source) = tool_registry.registration("source.present") {
+        let video = local_video || tool_exposure_state.has_video_evidence;
+        let music = local_music || !evidence.music_observed.is_empty();
+        if ordinary_reading || video || music {
+            let reference_text = evidence.references.values().any(|r| !r.ledger.evidence.is_empty());
+            model_specs.push(crate::tool_exposure::source_spec(&source.spec, reference_text, video, music));
+        }
+    }
+    let mut tool_exposure_plan = ToolExposurePlan::build_for_sampling(
         tool_registry,
         runtime_profile,
         &ToolExposureContext {
             content_profile: book.content_profile_id(),
             permissions: tool_permissions,
-            evidence_state,
+            evidence_state: evidence.evidence_state(),
             artifact: artifact_exposure,
         },
         tool_exposure_state,
         &model_specs,
+        ordinary_reading,
     );
     tool_exposure_plan.exclude_for_sampling(excluded_tools);
     // The schema is a stable operation vocabulary. Current operation authority
@@ -6277,8 +6470,6 @@ fn build_sample_request(
     let inspection_only = presentation_inspection_only(tutor);
     let visible_tools = tool_exposure_plan.visible_tools.clone();
     let author_visible = visible_tools.iter().any(|tool| tool.name == "presentation.author");
-    let teaching_authoring = focused_teaching_authoring(tutor, authoring);
-    let authoring = teaching_authoring.as_ref().or(authoring);
     let mut guidance = (author_visible && !inspection_only && !authoring_finished).then(|| {
         authoring.map(|current| current.guidance()).unwrap_or(PresentationGuidance {
             phase: PresentationPhase::Global,
@@ -6291,7 +6482,7 @@ fn build_sample_request(
     let instruction_modules = if book.experimental_read_access().is_some() {
         crate::experiment::policy_modules(&visible_tools)
     } else {
-        policy_modules_for_tools_with_presentation(&visible_tools, guidance.as_ref())
+        policy_modules_for_sampling(&visible_tools, guidance.as_ref(), ordinary_reading)
     };
     // Tool and phase policies follow the decision that selected them. Keeping
     // them in the append-only sampling ledger leaves the base system stable.
@@ -6300,7 +6491,11 @@ fn build_sample_request(
         .filter(|module| guidance.is_some() || !crate::agent_prompt::presentation::is_sampling_module(module))
         .collect::<Vec<_>>();
     if let Some(tutor) = tutor {
-        selected.extend(crate::tutor::instruction_modules(tutor, messages, guidance.as_ref()));
+        if ordinary_reading {
+            selected.extend(crate::tutor::ordinary_instruction_modules(tutor, messages));
+        } else {
+            selected.extend(crate::tutor::instruction_modules(tutor, messages, guidance.as_ref()));
+        }
     }
     if let Some((presentation, native_board)) = expression_coaches {
         // Each surface has its own planning capabilities. Keep both handoffs
@@ -6312,6 +6507,23 @@ fn build_sample_request(
                     module, crate::agent_prompt::presentation::REVISION,
                     presentation_coach_handoff(coach),
                 ));
+            }
+        }
+    }
+    let mut reading_task = None;
+    if ordinary_reading && !author_visible && authoring.is_none() {
+        if let Some(request) = tutor.and_then(|t| t["current_request"].as_str()
+            .or_else(|| t["learner_context"]["current_request"].as_str()))
+            .filter(|request| !request.trim().is_empty())
+        {
+            let passages = evidence.read_passage_count();
+            let writing = if tutor.is_some_and(|t| t["comparison_reply"] == true) {
+                Some(crate::agent_prompt::READING_AFTER_COMPARISON)
+            } else if passages > 0 {
+                Some(crate::agent_prompt::READING_FROM_SOURCE)
+            } else { None };
+            if let Some(writing) = writing {
+                reading_task = Some([Message::system(writing), Message::user(request)]);
             }
         }
     }
@@ -6335,12 +6547,28 @@ fn build_sample_request(
         }
     }
     context_fragments.record_sampling(messages.len(), &selected, current_messages);
+    let mut reading_modules = Vec::new();
+    if ordinary_reading {
+        reading_modules.push(crate::InstructionModule::new(
+            "resident-agent.reading.voice", "v10", crate::agent_prompt::READING_VOICE,
+        ));
+        reading_modules.extend(reading_material(book, evidence));
+    }
     let build_plan = |fragments: &ContextFragmentLedger, ledger: &ActiveToolResultLedger, restored: Option<&crate::active_projection::ActiveModelProjection>| -> Result<AgentRequestPlan, ToolError> {
-        let request_messages = messages_with_context_fragments(
+        let mut request_messages = messages_with_context_fragments(
             messages, fragments, book, ledger, active_checkpoint, consumption_wrapper,
         ).map_err(compaction_error)?;
+        if ordinary_reading {
+            if let Some(base) = request_messages.first_mut().filter(|m|
+                m.role == Role::System && m.content.as_deref().is_some_and(crate::agent_prompt::is_resident_base))
+            {
+                // The reading voice owns the built-in role for this sampling.
+                // A custom session or provider instruction keeps its precedence.
+                base.content = None;
+            }
+        }
         let mut plan = AgentRequestPlan::for_agent_turn_with_modules(
-            runtime_profile.clone(), &request_messages, &visible_tools, &[],
+            runtime_profile.clone(), &request_messages, &visible_tools, &reading_modules,
         );
         plan.instruction_assets.extend(selected.iter().map(|m| crate::InstructionAssetRef {
             asset_id: m.asset_id.clone(), revision: m.revision.clone(),
@@ -6350,6 +6578,11 @@ fn build_sample_request(
         }
         if let Some(restored) = restored {
             restored.apply(&mut plan, messages, fragments.turn_projection_message_count(), active_checkpoint);
+        }
+        // This writing task belongs to the current sample, after all book text.
+        // Its envelope lets a restored conversation drop the copy used last time.
+        if let Some(task) = &reading_task {
+            plan.input.extend(crate::context_fragment::sampling_messages(task));
         }
         if let (Some(history), Some((_, adapter))) = (tool_history, context_meter) {
             history.clone().project(&mut plan, adapter.tool_update_mode());
@@ -6570,7 +6803,7 @@ fn parse_profile_influence(value: &str) -> Option<ProfileInfluence> {
 
 fn mark_profile_used(
     arguments: &str,
-    injected: &HashSet<String>,
+    injected: &BTreeSet<String>,
     claimed_used: &mut BTreeSet<String>,
     influences: &mut BTreeSet<ProfileInfluence>,
 ) -> String {
@@ -6660,19 +6893,38 @@ fn mark_profile_used(
 }
 
 fn profile_usage_trace(
-    profile_snapshot: &ReaderProfileSnapshot,
+    snapshot_revision: u64,
+    injected: &BTreeSet<String>,
     claimed_used: &BTreeSet<String>,
     influences: &BTreeSet<ProfileInfluence>,
 ) -> ProfileUsageTrace {
     ProfileUsageTrace {
-        snapshot_revision: profile_snapshot.source_revision,
-        injected_fact_ids: profile_snapshot.injected_fact_ids(),
+        snapshot_revision,
+        injected_fact_ids: injected.iter().cloned().collect(),
         claimed_used_fact_ids: claimed_used.iter().cloned().collect(),
         influences: influences.iter().copied().collect(),
     }
 }
 
 const TOOL_LOOP_BUDGET_CONTEXT_FRAGMENT_KEY: &str = "agent.tool_loop_budget";
+
+fn needs_task_projection(reading_tutor: bool, exposure: &ToolExposureState) -> bool {
+    !reading_tutor || ["goal.update", "agent.progress", "presentation.author", "board.author"]
+        .iter().any(|name| exposure.is_activated(name))
+}
+
+fn add_workspace_records(
+    fragments: &mut ContextFragmentLedger, state: &mut impl ResidentStatePort, scope: FragmentScope,
+) -> Result<(), ToolError> {
+    let records = state.workspace_records(serde_json::json!({"operation":"list","limit":6}))?;
+    if records["records"].as_array().is_some_and(|rows| !rows.is_empty()) {
+        fragments.upsert(ContextFragment::new("agent.workspace_records", scope, Role::System,
+            format!("{}\n{records}", crate::workspace_records::POLICY), FragmentSensitivity::Private))
+            .map_err(context_fragment_error)?;
+    }
+    Ok(())
+}
+
 const FINALIZATION_CONTEXT_FRAGMENT_KEY: &str = "agent.finalization_sampling";
 const FINALIZATION_INSTRUCTIONS: &str = "finalization_sampling.v1\n\
 This run is stopping. Produce the final answer now from the current conversation and already observed evidence. \
@@ -7217,7 +7469,7 @@ pub fn run_context(
         context.presentation_authoring = None;
         context.presentation_authoring_finished = true;
     }
-    match result {
+    let mut outcome = match result {
         Err(error) if !context.cancellation.is_cancelled() && delivery_fallback::recoverable(&error) => {
             if context.messages.len() == history_len {
                 context.messages.push(Message::user(question));
@@ -7231,7 +7483,15 @@ pub fn run_context(
             delivery_fallback::deliver(book, adapter, context, resources, checkpoint_sink, question, &error, Some(outcome))
         }
         result => result,
+    }?;
+    if !outcome.incomplete && context.tutor.as_ref().is_some_and(crate::tutor::ordinary_observation)
+        && !context.tool_exposure_state.is_activated("presentation.author")
+        && !context.tool_exposure_state.is_activated("board.author") {
+        if let Some(view) = &mut outcome.answer_view {
+            context.evidence_ledger.retain_selected_reading_sources(view, &mut outcome.source_bindings);
+        }
     }
+    Ok(outcome)
 }
 
 fn presentation_coach_handoff(coach: &serde_json::Value) -> String {
@@ -7398,6 +7658,9 @@ fn run_context_inner(
     let expression_conversation = expression_coach_conversation(messages);
     context.cancellation.check()?;
     let mut tool_registry = crate::experiment::registry(book, resident_tool_registry());
+    if context.defer_presentation || runtime_profile.supports_images == Some(false) {
+        tool_registry = tool_registry.without_presentation_authoring();
+    }
     if !state.board_authoring_available() { tool_registry = tool_registry.without_board_authoring(); }
     if !state.library_available() { tool_registry = tool_registry.without_library(); }
     if !state.web_available() { tool_registry = tool_registry.without_web(); }
@@ -7405,13 +7668,14 @@ fn run_context_inner(
     if context.workspace_goal.is_none() {
         tool_registry = tool_registry.without_workspace_goal_update();
     }
-    if !state.workspace_records_available() {
+    let workspace_records_available = state.workspace_records_available();
+    if !workspace_records_available {
         tool_registry = tool_registry.without_workspace_records();
     }
     if !state.workspace_notes_available() {
         tool_registry = tool_registry.without_workspace_notes();
     }
-    if context.goal.is_none() {
+    if context.goal.is_none() || context.defer_presentation {
         tool_registry = tool_registry.without_goal_update();
     }
     let mut active_checkpoint = active_checkpoint.cloned();
@@ -7430,7 +7694,6 @@ fn run_context_inner(
     }) {
         context.tool_exposure_state.activate("presentation.author");
     }
-    if context.tutor.as_ref().is_some_and(|t| matches!(t["status"].as_str(), Some("practice" | "course" | "reference" | "observing"))) { context.tool_exposure_state.activate_tutor(); }
     // A previous presentation is reading context, not a new authoring task.
     // Discovery, an unfinished presentation goal, or a design accepted in this
     // run enables authoring below; ordinary follow-up questions stay lightweight.
@@ -7444,16 +7707,14 @@ fn run_context_inner(
         question,
     );
     let mut context_fragments = ContextFragmentLedger::default();
-    let personal_notes=crate::personal_notes::context(state,&mut context.personal_note_reads,question)?;
-    if !personal_notes["explicit"].is_null() || personal_notes["candidates"]["hits"].as_array().is_some_and(|hits|!hits.is_empty()) {
-        context.tool_exposure_state.activate("notes.read");context.tool_exposure_state.activate("notes.search");
-        context_fragments.upsert(ContextFragment::new("agent.personal_notes",FragmentScope::TurnFrozen,Role::System,
-            format!("{}\npersonal_notes.v1\n{}",crate::personal_notes::POLICY,personal_notes),FragmentSensitivity::Sensitive)).map_err(context_fragment_error)?;
-    }
     if let Some(language) = context.response_language {
         context_fragments.upsert(language.fragment()).map_err(context_fragment_error)?;
     }
-    if context.workspace_goal.is_some() && state.library_available() {
+    let mut music_source = state.music_source_context()?;
+    let video_source = state.video_source_context()?;
+    let mut reading_tutor = context.tutor.as_ref().is_some_and(ordinary_reading_without_design)
+        && !experimental && music_source.is_none() && video_source.is_none();
+    if !reading_tutor && context.workspace_goal.is_some() && state.library_available() {
         // Use the same member- and authorization-filtered catalog as explicit
         // library reads. Only metadata enters context; no source is observed.
         let catalog = state.library_read("library.list", serde_json::json!({"limit":6}))?.body;
@@ -7469,25 +7730,65 @@ fn run_context_inner(
             FragmentSensitivity::Private,
         )).map_err(context_fragment_error)?;
     }
-    if state.workspace_records_available() {
-        let records = state.workspace_records(serde_json::json!({"operation":"list","limit":6}))?;
-        context_fragments.upsert(ContextFragment::new(
-            "agent.workspace_records", FragmentScope::TurnFrozen, Role::System,
-            format!("{}\nworkspace_records.v1\n{}", crate::workspace_records::POLICY, records), FragmentSensitivity::Private,
-        )).map_err(context_fragment_error)?;
-    }
     if context.workspace_goal.is_some() {
         context_fragments.upsert(ContextFragment::new(
             "agent.workspace_goal_policy", FragmentScope::TurnFrozen, Role::System,
-            crate::workspace_goal::POLICY, FragmentSensitivity::Private,
+            if reading_tutor { crate::workspace_goal::READING_POLICY } else { crate::workspace_goal::POLICY },
+            FragmentSensitivity::Private,
         )).map_err(context_fragment_error)?;
     }
+    let recall_query = context.tutor.as_ref().filter(|_| reading_tutor)
+        .and_then(|tutor| tutor["current_request"].as_str()).unwrap_or(question);
+    let personal_notes = crate::personal_notes::context(state, &mut context.personal_note_reads, recall_query,
+        reading_tutor.then_some(book.base.book_id.as_str()))?;
+    let has_personal_notes = !personal_notes["explicit"].is_null()
+        || personal_notes["candidates"]["hits"].as_array().is_some_and(|hits| !hits.is_empty());
+    if has_personal_notes {
+        context.tool_exposure_state.activate("notes.read");
+        context.tool_exposure_state.activate("notes.search");
+        if !reading_tutor {
+            context_fragments.upsert(ContextFragment::new("agent.personal_notes", FragmentScope::TurnFrozen, Role::System,
+                format!("{}\npersonal_notes.v1\n{}", crate::personal_notes::POLICY, personal_notes), FragmentSensitivity::Sensitive))
+                .map_err(context_fragment_error)?;
+        }
+    }
+    let mut injected_fact_ids = BTreeSet::new();
+    let mut history_on_discovery = reading_tutor && workspace_records_available;
+    if workspace_records_available && !reading_tutor {
+        add_workspace_records(&mut context_fragments, state, FragmentScope::TurnFrozen)?;
+    }
+    if reading_tutor && context.goal.as_ref().is_some_and(crate::goal::ResidentGoal::needs_work_context) {
+        context.tool_exposure_state.activate("goal.update");
+    }
+    if !reading_tutor && context.tutor.as_ref().is_some_and(|t|
+        matches!(t["status"].as_str(), Some("practice" | "course" | "reference" | "observing"))
+    ) {
+        context.tool_exposure_state.activate_tutor();
+    }
     if let Some(tutor) = &context.tutor {
-        context_fragments.upsert(ContextFragment::new(
-            "agent.tutor_context", FragmentScope::TurnFrozen, Role::System,
-            crate::tutor::instructions(tutor), FragmentSensitivity::Private,
-        )).map_err(context_fragment_error)?;
-        refresh_tutor_working_fragments(&mut context_fragments, tutor)?;
+        let (key, input) = if reading_tutor {
+            let notes = if has_personal_notes {
+                state.submit_private(|store| crate::personal_notes::reading_lines(
+                    store, &personal_notes, tutor, &mut context.personal_note_reads))??
+            } else { Vec::new() };
+            let (fact_ids, lines): (Vec<_>, Vec<_>) = profile_snapshot.reading_context()
+                .map(|(id, line)| (id, line.split_whitespace().collect::<Vec<_>>().join(" "))).unzip();
+            let note = crate::tutor::reading_input(tutor, &notes, &lines);
+            if let Some(text) = &note {
+                let visible = text.lines().collect::<HashSet<_>>();
+                injected_fact_ids.extend(fact_ids.into_iter().zip(&lines)
+                    .filter(|(_, line)| visible.contains(line.as_str())).map(|(id, _)| id.to_owned()));
+            }
+            ("agent.reader_note", note)
+        } else {
+            ("agent.tutor_context", Some(crate::tutor::instructions(tutor)))
+        };
+        if let Some(input) = input {
+            context_fragments.upsert(ContextFragment::new(key, FragmentScope::TurnFrozen,
+                Role::System, input, if reading_tutor { FragmentSensitivity::Sensitive } else { FragmentSensitivity::Private }))
+                .map_err(context_fragment_error)?;
+        }
+        refresh_tutor_working_fragments(&mut context_fragments, tutor, reading_tutor)?;
     }
     if let Some(coach) = &coach_context {
         context_fragments.upsert(ContextFragment::new(
@@ -7495,19 +7796,19 @@ fn run_context_inner(
             crate::tutor_coach::instructions(coach), FragmentSensitivity::Private,
         )).map_err(context_fragment_error)?;
     }
-    context_fragments
-        .upsert(ContextFragment::new(
-            READER_PROFILE_FRAGMENT_KEY,
-            FragmentScope::TurnFrozen,
-            Role::System,
-            if experimental {
-                "{}".into()
-            } else {
-                profile_snapshot.to_prompt_data()
-            },
-            FragmentSensitivity::Sensitive,
-        ))
-        .map_err(context_fragment_error)?;
+    let profile_data = if reading_tutor {
+        None
+    } else if experimental {
+        Some("{}".into())
+    } else {
+        injected_fact_ids.extend(profile_snapshot.injected_fact_ids());
+        Some(profile_snapshot.to_prompt_data())
+    };
+    if let Some(data) = profile_data {
+        context_fragments.upsert(ContextFragment::new(READER_PROFILE_FRAGMENT_KEY,
+            FragmentScope::TurnFrozen, Role::System, data, FragmentSensitivity::Sensitive))
+            .map_err(context_fragment_error)?;
+    }
     for fragment in resources
         .context_fragments()
         .iter()
@@ -7532,7 +7833,6 @@ fn run_context_inner(
             .upsert(fragment)
             .map_err(context_fragment_error)?;
     }
-    let mut music_source = state.music_source_context()?;
     let music_question_image = music_source.as_mut().map(crate::music::take_question_image).transpose()?.flatten();
     context.tool_exposure_state.music_available = music_source.is_some() || state.library_available();
     if let Some(music) = &music_source {
@@ -7542,7 +7842,6 @@ fn run_context_inner(
         context_fragments.upsert(ContextFragment::new("music.source", FragmentScope::TurnFrozen, Role::System,
             crate::music::instructions(music), FragmentSensitivity::Sensitive)).map_err(context_fragment_error)?;
     }
-    let video_source = state.video_source_context()?;
     context.tool_exposure_state.video_available = video_source.is_some() || state.library_available();
     let question_image = reader_input.video_question.as_ref().and_then(|q| q.image.as_ref()).or(music_question_image.as_ref());
     context.question_image = question_image.cloned();
@@ -7571,8 +7870,6 @@ fn run_context_inner(
     let mut turns: usize = 0;
     let result = (|| {
     let mut tutor_assessment_attempts = HashSet::new();
-    let injected_fact_ids: HashSet<String> =
-        profile_snapshot.injected_fact_ids().into_iter().collect();
     let mut claimed_used_fact_ids = BTreeSet::new();
     let mut profile_influences = BTreeSet::new();
     context.evidence_ledger =
@@ -7659,7 +7956,7 @@ fn run_context_inner(
         tool_permissions,
         &context.tool_exposure_state,
         artifact_tools.exposure(),
-        context.evidence_ledger.evidence_state(),
+        &context.evidence_ledger,
         &[],
         context.presentation_authoring.as_ref(),
         context.presentation_authoring_finished, context.tutor.as_ref(), Some((context.presentation_coach.as_ref(), context.native_board_coach.as_ref())),
@@ -7689,7 +7986,7 @@ fn run_context_inner(
                     &projected_messages, &mut fragments, book, &mut tool_results,
                     Some(checkpoint), &consumption_wrapper, &tool_registry, &runtime_profile,
                     tool_permissions, &context.tool_exposure_state, artifact_tools.exposure(),
-                    context.evidence_ledger.evidence_state(), &[],
+                    &context.evidence_ledger, &[],
                     context.presentation_authoring.as_ref(), context.presentation_authoring_finished, context.tutor.as_ref(), Some((context.presentation_coach.as_ref(), context.native_board_coach.as_ref())),
                     Some((&context_meter, adapter)),
             None,
@@ -7715,7 +8012,7 @@ fn run_context_inner(
             tool_permissions,
             &context.tool_exposure_state,
             artifact_tools.exposure(),
-            context.evidence_ledger.evidence_state(),
+            &context.evidence_ledger,
             &[],
             context.presentation_authoring.as_ref(),
             context.presentation_authoring_finished, context.tutor.as_ref(), Some((context.presentation_coach.as_ref(), context.native_board_coach.as_ref())),
@@ -7781,6 +8078,12 @@ fn run_context_inner(
             // Accepted assessments change the pending references between samples.
             tool_registry = tool_registry.with_tutor_context(context.tutor.as_ref());
         }
+        if history_on_discovery && context.tool_exposure_state.is_activated("workspace.records.read") {
+            add_workspace_records(&mut context_fragments, state, FragmentScope::Dynamic)?;
+            history_on_discovery = false;
+        }
+        resume_authoring_tutor(&mut context_fragments, context.tutor.as_ref(), &mut context.tool_exposure_state, &mut reading_tutor)?;
+        let task_projection = needs_task_projection(reading_tutor, &context.tool_exposure_state);
         let mut sampling_context_fragments = context_fragments.clone();
         let application_tool = context.tutor.as_ref().filter(|tutor| application_authoring
             && tutor["application_requested"] == true && !context.tutor_resolved)
@@ -7800,11 +8103,10 @@ fn run_context_inner(
             sampling_context_fragments.upsert(presentation_availability_fragment(reason))
                 .map_err(context_fragment_error)?;
         }
-        if let Some(tutor) = &context.tutor {
-            sampling_context_fragments.upsert(ContextFragment::new("agent.tutor", FragmentScope::Dynamic,
-                Role::System, crate::tutor::control_instructions(tutor), FragmentSensitivity::Private)).map_err(context_fragment_error)?;
+        if let Some(fragment) = context.tutor.as_ref().and_then(|tutor| tutor_control_fragment(tutor, reading_tutor)) {
+            sampling_context_fragments.upsert(fragment).map_err(context_fragment_error)?;
         }
-        if let Some(goal) = &context.goal {
+        if let Some(goal) = context.goal.as_ref().filter(|_| task_projection) {
             sampling_context_fragments.upsert(ContextFragment::new(
                 "agent.resident_goal", FragmentScope::Dynamic, Role::System,
                 goal.projection(context.evidence_ledger.evidence.len(), context.presentation_candidates.len(), context.delivered_presentations.len()),
@@ -7818,7 +8120,7 @@ fn run_context_inner(
                 FragmentSensitivity::Private,
             )).map_err(context_fragment_error)?;
         }
-        if presentation_delivery_grace.is_none() {
+        if task_projection && presentation_delivery_grace.is_none() {
             sampling_context_fragments
                 .upsert(ContextFragment::new(
                     TOOL_LOOP_BUDGET_CONTEXT_FRAGMENT_KEY,
@@ -7855,7 +8157,8 @@ fn run_context_inner(
         if context.locator_ledger.entries.len() >= 2 {
             context.tool_exposure_state.activate("book.text_batch");
         }
-        context.tool_exposure_state.pending_source_images = context.pending_video.iter().any(|batch| !batch.images.is_empty());
+        context.tool_exposure_state.has_video_evidence = !context.media_observations.is_empty()
+            || context.pending_video.iter().any(|batch| !batch.images.is_empty());
         let (mut tool_exposure_plan, mut request_plan) = build_sample_request(
             messages,
             &mut sampling_context_fragments,
@@ -7868,7 +8171,7 @@ fn run_context_inner(
             tool_permissions,
             &context.tool_exposure_state,
             artifact_tools.exposure(),
-            context.evidence_ledger.evidence_state(),
+            &context.evidence_ledger,
             sampled_excluded_tools,
             context.presentation_authoring.as_ref(),
             context.presentation_authoring_finished, context.tutor.as_ref(), Some((context.presentation_coach.as_ref(), context.native_board_coach.as_ref())),
@@ -7898,7 +8201,7 @@ fn run_context_inner(
                     persisted, &mut fragments, book, &mut tool_results,
                     Some(checkpoint), &consumption_wrapper, &tool_registry, &runtime_profile,
                     tool_permissions, &context.tool_exposure_state, artifact_tools.exposure(),
-                    context.evidence_ledger.evidence_state(), sampled_excluded_tools,
+                    &context.evidence_ledger, sampled_excluded_tools,
                     context.presentation_authoring.as_ref(), context.presentation_authoring_finished, context.tutor.as_ref(), Some((context.presentation_coach.as_ref(), context.native_board_coach.as_ref())),
                     Some((&context_meter, adapter)),
             None,
@@ -7923,7 +8226,7 @@ fn run_context_inner(
                 tool_permissions,
                 &context.tool_exposure_state,
                 artifact_tools.exposure(),
-                context.evidence_ledger.evidence_state(),
+                &context.evidence_ledger,
                 sampled_excluded_tools,
                 context.presentation_authoring.as_ref(),
                 context.presentation_authoring_finished, context.tutor.as_ref(), Some((context.presentation_coach.as_ref(), context.native_board_coach.as_ref())),
@@ -8246,7 +8549,7 @@ fn run_context_inner(
                 effects: run_effects(std::mem::take(effects), &context.navigation),
                 trace: std::mem::take(trace),
                 profile_usage: profile_usage_trace(
-                    profile_snapshot,
+                    profile_snapshot.source_revision, &injected_fact_ids,
                     &claimed_used_fact_ids,
                     &profile_influences,
                 ),
@@ -8809,7 +9112,7 @@ fn run_context_inner(
                             let learner = tutor["learner_context"].as_object_mut().expect("learner context is an object");
                             learner.extend(update.iter().map(|(key, value)| (key.clone(), value.clone())));
                         }
-                        refresh_tutor_working_fragments(&mut context_fragments, tutor)?;
+                        refresh_tutor_working_fragments(&mut context_fragments, tutor, reading_tutor)?;
                     }
                     (result.map(|value| value.to_string()).unwrap_or_else(|error| {
                         let mut value = serde_json::to_value(&error).expect("tool error serializes");
@@ -9437,6 +9740,9 @@ fn run_context_inner(
                     }};
                     let result = match presented {
                         Ok(source) => {
+                            if !context.evidence_ledger.explicit_source_ids.contains(&source.source_ref_id) {
+                                context.evidence_ledger.explicit_source_ids.push(source.source_ref_id.clone());
+                            }
                             let mut result = serde_json::to_value(source).unwrap();
                             if let Some(target) = effective_target { result["target"] = serde_json::json!(target); }
                             result.to_string()
@@ -9583,7 +9889,7 @@ fn run_context_inner(
             } else {
                 let limit = output_policy.max_model_body_bytes
                     .min(context.active_tool_results.remaining_model_body_bytes());
-                inline_cache.enrich(&tc.name, &tc.arguments, &mut projection.model_body, book, limit,
+                inline_cache.enrich(&tc.name, &tc.arguments, &mut projection.model_body, book, limit, reading_tutor,
                     &mut context.evidence_ledger);
                 inline_cache.cite_read(&tc.name, &projection.evidence_arguments,
                     &mut projection.model_body, book, limit, &mut context.evidence_ledger);
@@ -9797,7 +10103,7 @@ fn run_context_inner(
                 turns, tokens_spent: spent,
                 effects: run_effects(std::mem::take(effects), &context.navigation),
                 trace: std::mem::take(trace),
-                profile_usage: profile_usage_trace(profile_snapshot, &claimed_used_fact_ids, &profile_influences),
+                profile_usage: profile_usage_trace(profile_snapshot.source_revision, &injected_fact_ids, &claimed_used_fact_ids, &profile_influences),
                 memory_updates: profile_memory_updates,
                 teaching_delivery_move_refs: if finishing_pending_edit { vec![] } else { context.teaching_delivery_move_refs.clone() },
                 source_bindings: delivery.compiled.bindings, delivery_diagnostics: None,
@@ -9862,10 +10168,10 @@ fn run_context_inner(
                 finalization_context_fragments.upsert(presentation_availability_fragment(reason))
                     .map_err(context_fragment_error)?;
             }
-            if let Some(tutor) = &context.tutor {
-                finalization_context_fragments.upsert(ContextFragment::new("agent.tutor", FragmentScope::Dynamic, Role::System, crate::tutor::control_instructions(tutor), FragmentSensitivity::Private)).map_err(context_fragment_error)?;
+            if let Some(fragment) = context.tutor.as_ref().and_then(|tutor| tutor_control_fragment(tutor, reading_tutor)) {
+                finalization_context_fragments.upsert(fragment).map_err(context_fragment_error)?;
             }
-            if let Some(goal) = &context.goal {
+            if let Some(goal) = context.goal.as_ref().filter(|_| needs_task_projection(reading_tutor, &context.tool_exposure_state)) {
                 finalization_context_fragments.upsert(ContextFragment::new(
                     "agent.resident_goal", FragmentScope::Dynamic, Role::System,
                     goal.projection(context.evidence_ledger.evidence.len(), context.presentation_candidates.len(), context.delivered_presentations.len()),
@@ -9898,7 +10204,7 @@ fn run_context_inner(
                 tool_permissions,
                 &context.tool_exposure_state,
                 artifact_tools.exposure(),
-                context.evidence_ledger.evidence_state(),
+                &context.evidence_ledger,
                 &excluded_tools,
                 context.presentation_authoring.as_ref(),
                 context.presentation_authoring_finished, context.tutor.as_ref(), Some((context.presentation_coach.as_ref(), context.native_board_coach.as_ref())),
@@ -9928,7 +10234,7 @@ fn run_context_inner(
                     persisted, &mut fragments, book, &mut tool_results,
                     Some(checkpoint), &consumption_wrapper, &tool_registry, &runtime_profile,
                     tool_permissions, &context.tool_exposure_state, artifact_tools.exposure(),
-                    context.evidence_ledger.evidence_state(), &excluded_tools,
+                    &context.evidence_ledger, &excluded_tools,
                     context.presentation_authoring.as_ref(), context.presentation_authoring_finished, context.tutor.as_ref(), Some((context.presentation_coach.as_ref(), context.native_board_coach.as_ref())),
                     Some((&context_meter, adapter)),
             None,
@@ -9953,7 +10259,7 @@ fn run_context_inner(
                     tool_permissions,
                     &context.tool_exposure_state,
                     artifact_tools.exposure(),
-                    context.evidence_ledger.evidence_state(),
+                    &context.evidence_ledger,
                     &excluded_tools,
                     context.presentation_authoring.as_ref(),
                     context.presentation_authoring_finished, context.tutor.as_ref(), Some((context.presentation_coach.as_ref(), context.native_board_coach.as_ref())),
@@ -10101,7 +10407,7 @@ fn run_context_inner(
                 effects: run_effects(std::mem::take(effects), &context.navigation),
                 trace: std::mem::take(trace),
                 profile_usage: profile_usage_trace(
-                    profile_snapshot,
+                    profile_snapshot.source_revision, &injected_fact_ids,
                     &claimed_used_fact_ids,
                     &profile_influences,
                 ),
@@ -10257,7 +10563,7 @@ mod tests {
         use crate::response_language::ResponseLanguage;
         for (case, responses) in [
             ("normal", vec![turn_calls(vec![call("manifest", "book.manifest", "{}")]), turn_final("Here is an explanation.")]),
-            ("fallback", vec![]),
+            ("fallback", vec![turn_calls(vec![call("manifest", "book.manifest", "{}")])]),
         ] {
             let b = book();
             let mut store = MemoryStore::open(tmp(&format!("response-language-{case}"))).unwrap();
@@ -11838,7 +12144,7 @@ mod tests {
             ToolPermissions::default(),
             &ToolExposureState::default(),
             ArtifactExposureContext::no_overlay(),
-            EvidenceState::Unlocated,
+            &TurnEvidenceLedger::default(),
             &[],
             None,
             false, None, None,
@@ -12323,6 +12629,7 @@ user_question=\"explain normalization and create a rich presentation\"";
         snapshot.book_state_core.push(memory::SnapshotItem {
             fact_id: "fact_complete_model".into(),
             status: memory::FactStatus::Confirmed,
+            reader_note: None,
             text: "explanation_preference[complete_mental_model_first] = explain the complete mental model".into(),
         });
         let out = run_with_context_fragments(
@@ -14376,6 +14683,7 @@ user_question=\"explain normalization and create a rich presentation\"";
             .and_then(|message| message.content.as_deref())
             .unwrap();
         assert!(same_batch.contains("LID_PROVENANCE_REQUIRED"));
+        assert!(same_batch.contains("book.structure"));
         let next_sampling: ObservedBookText = serde_json::from_str(
             messages
                 .iter()
@@ -14764,6 +15072,7 @@ user_question=\"explain normalization and create a rich presentation\"";
             serde_json::from_str(tool_result(&messages, "blocked-blind-read")).unwrap();
         assert_eq!(blocked["error_code"], "LID_RECOVERY_REQUIRED");
         assert_eq!(blocked["required_capability"], "structural_index");
+        assert!(blocked.to_string().contains("book.structure"));
 
         let recovered: ObservedBookText =
             serde_json::from_str(tool_result(&messages, "recovered-read")).unwrap();
@@ -15178,6 +15487,27 @@ user_question=\"explain normalization and create a rich presentation\"";
     }
 
     #[test]
+    fn source_presentation_verified_selection_preserves_only_observed_paragraph_breaks() {
+        let source = "first\n\nsecond";
+        let mut base = book_leaves(2).base;
+        for (node, (start, end)) in base.lid_nodes.iter_mut().zip([(0, 13), (0, 5), (7, 13)]) {
+            node.span = Span { start, end };
+        }
+        let book = Book::new(base, source);
+        let mut continuous = TurnEvidenceLedger::from_seed(&book, book.selection_evidence(&[Span { start: 2, end: 10 }])).unwrap();
+        continuous.present(&book, &quote_args("rst\n\nsec")).unwrap();
+        assert_eq!(continuous.presented[0].resolved.highlighted_quote, "rst\n\nsec");
+        assert_eq!(continuous.present(&book, &quote_args("first")).unwrap_err().error_code, "SOURCE_NOT_OBSERVED");
+
+        let mut separate = TurnEvidenceLedger::from_seed(&book, book.selection_evidence(&[
+            Span { start: 2, end: 5 }, Span { start: 7, end: 10 },
+        ])).unwrap();
+        separate.present(&book, &quote_args("rst")).unwrap();
+        separate.present(&book, &quote_args("sec")).unwrap();
+        assert_eq!(separate.present(&book, &quote_args("rst\n\nsec")).unwrap_err().error_code, "SOURCE_NOT_OBSERVED");
+    }
+
+    #[test]
     fn source_presentation_verified_selection_seed_is_presentable() {
         let b = book();
         let selection_evidence = EvidenceRange {
@@ -15425,13 +15755,9 @@ user_question=\"explain normalization and create a rich presentation\"";
             }],
         )
         .unwrap();
-        assert_eq!(
-            ledger
-                .present(&b, &quote_args("噪声降低了H(Y)"))
-                .unwrap_err()
-                .error_code,
-            "SOURCE_NOT_OBSERVED"
-        );
+        let error = ledger.present(&b, &quote_args("噪声降低了H(Y)")).unwrap_err();
+        assert_eq!(error.error_code, "SOURCE_NOT_OBSERVED");
+        assert!(error.message.contains("continuous passage from the actual read"));
         assert!(ledger.bindings().is_empty());
         let quote = "噪声抬高了H(Y)，因此需要分类。";
         let result = ledger.present(&b, &quote_args(quote)).unwrap();
@@ -15664,6 +15990,7 @@ user_question=\"explain normalization and create a rich presentation\"";
         .unwrap();
         let error = ledger.present(&b, &quote_args("SAME")).unwrap_err();
         assert_eq!(error.error_code, "SOURCE_AMBIGUOUS");
+        assert!(error.message.contains("Extend the quote"));
         assert!(error.message.contains("aaSAMEbbbb"));
         assert!(error.message.contains("ccSAMEdddd"));
         ledger.present(&b, &quote_args("ccSAME")).unwrap();
@@ -15887,13 +16214,13 @@ user_question=\"explain normalization and create a rich presentation\"";
         let delivery = modules.iter()
             .find(|module| module.asset_id == "resident-agent.policy.source-delivery")
             .unwrap();
-        assert_eq!(delivery.revision, "v14");
+        assert_eq!(delivery.revision, "v15");
         assert_eq!(spec.description, crate::agent_prompt::SOURCE_PRESENT_CONTRACT);
-        assert!(delivery.text.contains(&spec.description));
-        assert_eq!(delivery.text.matches("Citation coverage examples (").count(), 1);
-        assert!(!spec.description.contains("Citation coverage examples ("));
+        assert!(delivery.text.contains("after the paragraph's final punctuation"));
+        assert!(delivery.text.contains("Include complementary passages"));
+        assert!(delivery.text.contains("each quote and its own references in the same item"));
         assert!(modules.iter().any(|module| module.asset_id == "resident-agent.policy.finish"
-            && module.revision == "v8" && module.text.contains("Keep absence claims within the scope actually examined")));
+            && module.revision == "v9" && module.text.contains("Keep absence claims within the scope actually examined")));
         for rule in ["complete claim", "negation", "non-adjacent premises separately",
             "do not supply LIDs", "within observed source", "copy the original text exactly",
             "preview may be truncated"] {
@@ -17081,6 +17408,26 @@ user_question=\"这段怎么理解？\"",
     }
 
     #[test]
+    fn standalone_reading_links_ignore_prepared_navigation_links_and_preserve_written_citations() {
+        let book = book();
+        let leaf = book.base.lid_nodes.iter().find(|node|node.children.is_empty()).unwrap();
+        let range = EvidenceRange { start_lid:leaf.lid.clone(),end_lid:leaf.lid.clone(),ranges:vec![] };
+        let source = book.resolve_source(&range, "en", None).unwrap();
+        let mut ledger = TurnEvidenceLedger::default();
+        let navigation = ledger.present_prepared(&book,range,source).unwrap();
+        let mut view = AgentAnswerView {parts:vec![AgentAnswerPart::Markdown{text:"A reading answer.".into()}],sources:vec![]};
+        let mut saved = Vec::new();
+        ledger.retain_selected_reading_sources(&mut view, &mut saved);
+        assert!(saved.is_empty() && view.sources.is_empty());
+        ledger.explicit_source_ids.push(navigation.source_ref_id);
+        let original = AgentAnswerSource{source_ref_id:"cited".into(),label:"Named by the author".into()};
+        view.sources.push(original.clone());
+        ledger.retain_selected_reading_sources(&mut view, &mut saved);
+        assert_eq!(view.sources, [original]);
+        assert!(saved.is_empty());
+    }
+
+    #[test]
     fn source_presentation_compiler_accepts_plain_answer_without_sources() {
         let compiled =
             compile_agent_answer("Plain answer.", &[], &AnswerProvenanceLedger::default()).unwrap();
@@ -17361,7 +17708,7 @@ user_question=\"这段怎么理解？\"",
         let plans = adapter.seen_plans.borrow();
         let first_plan = plans.first().expect("guided read must sample once");
         assert!(first_plan.instruction_assets.iter().any(|asset| {
-            asset.asset_id == "resident-agent.policy.navigation" && asset.revision == "v6"
+            asset.asset_id == "resident-agent.policy.navigation" && asset.revision == "v7"
         }));
         let first_tool_names = first_plan
             .tools
@@ -17717,7 +18064,7 @@ user_question=\"这段怎么理解？\"",
             assert!(!first_tool_names.contains(&reader_write));
         }
         assert!(first.instruction_assets.iter().any(|asset| {
-            asset.asset_id == "resident-agent.policy.evidence-routing" && asset.revision == "v8"
+            asset.asset_id == "resident-agent.policy.evidence-routing" && asset.revision == "v10"
         }));
         let policy = first.input.iter().filter_map(|m| m.content.as_deref())
             .find(|text| text.starts_with("sampling_guidance.v1\n")).unwrap();
@@ -19533,7 +19880,7 @@ user_question={}",
             build_sample_request(&planned_messages, &mut context_fragments.clone(), &b,
                 &mut ActiveToolResultLedger::default(), None, COMPACTION_CONSUMPTION_WRAPPER,
                 &registry, profile, ToolPermissions::default(), exposure,
-                ArtifactExposureContext::no_overlay(), EvidenceState::Unlocated, &[], None, false, None, None, None, None).unwrap().1
+                ArtifactExposureContext::no_overlay(), &TurnEvidenceLedger::default(), &[], None, false, None, None, None, None).unwrap().1
         };
         let unseeded_tokens = plan(&profile, &unseeded).active_context.estimated_input_tokens;
         let seeded_tokens = plan(&profile, &seeded).active_context.estimated_input_tokens;
@@ -19608,7 +19955,7 @@ user_question={}",
             &messages, &mut fragments, &b, &mut ActiveToolResultLedger::default(), None,
             COMPACTION_CONSUMPTION_WRAPPER, &registry, &profile, ToolPermissions::default(),
             &ToolExposureState::default(), ArtifactExposureContext::no_overlay(),
-            EvidenceState::UserProvided, &[], None, false, None, None, None,
+            &TurnEvidenceLedger { evidence_state: EvidenceState::UserProvided, ..Default::default() }, &[], None, false, None, None, None,
             Some((&mut restored, &mut sampled, &history)),
         ).unwrap();
         assert!(restored.is_none());
@@ -19636,7 +19983,7 @@ user_question={}",
             permissions,
             &exposure_state,
             artifact,
-            evidence_state,
+            &TurnEvidenceLedger { evidence_state, ..Default::default() },
             &["book.text"],
             None,
             false, None, None,

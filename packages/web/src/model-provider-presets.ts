@@ -8,7 +8,12 @@ export interface ProviderPreset {
   protocol: ModelApiProtocol;
 }
 
+export const magpiePreset: ProviderPreset = {
+  id: 'magpie', name: 'Magpie', address: 'http://127.0.0.1:3425/v1', auth: 'bearer', protocol: 'openai_chat_completions',
+};
+
 export const providerPresets: ProviderPreset[] = [
+  magpiePreset,
   { id: 'openai', name: 'OpenAI', address: 'https://api.openai.com/v1', auth: 'bearer', protocol: 'openai_chat_completions' },
   { id: 'deepseek', name: 'DeepSeek', address: 'https://api.deepseek.com/v1', auth: 'bearer', protocol: 'openai_chat_completions' },
   { id: 'anthropic', name: 'Anthropic', address: 'https://api.anthropic.com', auth: 'api_key', protocol: 'anthropic_messages' },

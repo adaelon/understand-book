@@ -2862,9 +2862,11 @@ impl NativeAdapter {
         runtime_profile: Option<ModelRuntimeProfile>,
         request_timeouts: ProviderRequestTimeouts,
     ) -> NativeAdapter {
-        let resolved_profile = ModelRuntimeCatalog::default().resolve(
+        let mut resolved_profile = ModelRuntimeCatalog::default().resolve(
             &cfg.model, protocol, cfg.options.runtime_profile.clone().or(runtime_profile),
         );
+        resolved_profile.supports_images = cfg.options.capabilities.images
+            .or_else(|| (cfg.options.api_protocol != ApiProtocol::LegacyAuto).then_some(false));
         NativeAdapter {
             options: cfg.options,
             cloud_auth: Default::default(),
@@ -3265,8 +3267,7 @@ impl NativeAdapter {
                 return Err(fail("模型服务的额外请求头格式无效"));
             }
         }
-        if (self.options.capabilities.images == Some(false)
-            || self.options.api_protocol != ApiProtocol::LegacyAuto && self.options.capabilities.images != Some(true)) && request_contains_images(body) {
+        if self.runtime_profile.supports_images == Some(false) && request_contains_images(body) {
             return Err(fail("当前模型配置不支持图像；请为本任务选择支持图像的模型"));
         }
         if self.options.capabilities.native_tools == Some(false) && body["tools"].as_array().is_some_and(|tools| !tools.is_empty()) {
@@ -6330,7 +6331,7 @@ mod tests {
                 .iter()
                 .find(|asset| asset.asset_id == "resident-agent.policy.navigation")
                 .map(|asset| asset.revision.as_str()),
-            Some("v6")
+            Some("v7")
         );
         assert!(plan
             .instructions

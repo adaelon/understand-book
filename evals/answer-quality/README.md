@@ -37,7 +37,7 @@ node evals/answer-quality/online-comparison.mjs --out <下载的实验目录> --
 
 ```powershell
 cargo build -p server --bin server -j 1
-node --test evals/answer-quality/core.test.mjs evals/answer-quality/run.test.mjs evals/semantic/provider-recorder.test.mjs
+node --test evals/answer-quality/core.test.mjs evals/answer-quality/run.test.mjs evals/answer-quality/trajectory.test.mjs evals/answer-quality/dialogue-pacing.test.mjs evals/semantic/provider-recorder.test.mjs
 node evals/answer-quality/run.mjs run --book <已发布材料目录> --browser --codex <本机codex.exe> --out .understand-book/answer-quality/run-01
 ```
 
@@ -76,6 +76,17 @@ Provider 记录器同时支持 Chat Completions 和产品实际使用的原生 M
 ```
 
 全部题目使用保存的回答时，无需 `--book`，不会重跑产品。使用 `--arms product,astra` 时也无需配置产品 Provider 密钥。原耗时、用量与本次导入耗时分列；报告展示原运行指标，未知值不以导入耗时代替。选定的导出应保留实际问题和上下文；不从其他用户历史、当前书库或后续修订中补造旧输入。
+
+### 《财富自由革命之路》的读书问答
+
+W01 至 W03 用第 032、033 讲检验三个不同任务。W01 要讲通一笔交易为什么可以改用美元，W02 要整理作者列出的黄金问题，W03 要说明作者怎样解释体系崩溃。W04 换用第 073 讲的自愿交换，读者得拿着回答去商量摄影展值班和修片。题面给出双方在意的事和各自的时间约束，评阅时可以接受几种不同的谈法。[回归题与原文核对要点](wealth-reading.json)
+
+用户提供的 Antigravity 开放讨论回答有两处值得对照。
+
+- 谈“逐水草而居”时，回答追问哪块水草“又能让我攒下跨版本带得走的能力和资产”。读者于是可以比较两个具体机会，看离开某个城市或工具后，客户关系和已经练出的能力还能留下多少。
+- 谈数据清洗时，回答把“格式干净”落到客户能否“直接省掉一大笔钱”。这给试做提供了依据，例如先看整理后的数据能否省掉客户每周手工对账的时间。
+
+评阅时可以借这两段判断回答是否给出了能用于眼前选择的依据。篇幅、分层、标题和末尾提问都由当下的问题决定。所贴范文仅供开发者阅读，题目中的原书事实另从出版物核对。保留用户原文的本机证据见[完整范例](../../docs/evidence/resident-direct-answer-20261127/antigravity-reference.md)。
 
 ## 评阅
 

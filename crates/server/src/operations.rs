@@ -133,6 +133,18 @@ pub(crate) fn write_turn(db: &Connection, owner: &str, turn: &str, outcome: &str
     Ok(())
 }
 pub(crate) fn rejection(db: &Connection, owner: &str, input: &Value, error: &ToolError, now: i64) -> Result<(), ToolError> {
+    if error.error_code != "ADMISSION_STORAGE_FAILED" {
+        return record_rejection(db, owner, input, error, now);
+    }
+    // Admission may already have waited for this database's writer. Record the
+    // failure if the writer is free now, without waiting a second time to report it.
+    let timeout_ms: u64 = db.pragma_query_value(None, "busy_timeout", |row| row.get(0)).map_err(storage)?;
+    db.busy_timeout(std::time::Duration::ZERO).map_err(storage)?;
+    let result = record_rejection(db, owner, input, error, now);
+    db.busy_timeout(std::time::Duration::from_millis(timeout_ms)).map_err(storage)?;
+    result
+}
+fn record_rejection(db: &Connection, owner: &str, input: &Value, error: &ToolError, now: i64) -> Result<(), ToolError> {
     let Some(key) = input["client_request_id"].as_str().filter(|k|!k.is_empty() && k.len()<=128) else { return Ok(()); };
     // A repeated request or a polling response does not rewrite the original run's result.
     let admitted: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM run_admissions WHERE owner_user_id=? AND client_request_id=?)",params![owner,key],|r|r.get(0)).map_err(storage)?;

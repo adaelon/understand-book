@@ -109,14 +109,14 @@ impl WorkspaceCacheFixture {
     fn sample(&mut self, tutor: Option<&Value>) -> AgentRequestPlan {
         let registry = resident_tool_registry().with_tutor_context(tutor);
         if let Some(tutor) = tutor {
-            refresh_tutor_working_fragments(&mut self.fragments, tutor).unwrap();
+            refresh_tutor_working_fragments(&mut self.fragments, tutor, false).unwrap();
             self.fragments.upsert(ContextFragment::new("agent.tutor", FragmentScope::Dynamic,
                 Role::System, crate::tutor::control_instructions(tutor), FragmentSensitivity::Private)).unwrap();
         }
         let (_, plan) = build_sample_request(&self.messages, &mut self.fragments, &self.current,
             &mut self.results, None, COMPACTION_CONSUMPTION_WRAPPER, &registry, &self.profile,
             ToolPermissions::default(), &self.exposure, ArtifactExposureContext::no_overlay(),
-            self.evidence.evidence_state(), &[], None, false, tutor, None, None, None).unwrap();
+            &self.evidence, &[], None, false, tutor, None, None, None).unwrap();
         for name in ["library.list", "library.search", "library.read", "library.learning", "source.present"] {
             assert!(plan.tools.iter().any(|tool| tool.name == name), "missing workspace tool {name}");
         }

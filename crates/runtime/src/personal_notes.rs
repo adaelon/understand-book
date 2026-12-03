@@ -24,6 +24,7 @@ pub fn context(
     state: &mut impl ResidentStatePort,
     reads: &mut Vec<NoteRef>,
     question: &str,
+    book_id: Option<&str>,
 ) -> Result<Value, read_tools::ToolError> {
     let explicit = state.personal_note_context()?;
     for page in explicit["explicit"].as_array().into_iter().flatten() {
@@ -35,11 +36,103 @@ pub fn context(
     let recalled = if query.trim().is_empty() {
         json!({"hits":[]})
     } else {
-        state.personal_note_search(json!({"query":query,"limit":6}))
+        let mut search = json!({"query":query,"limit":6});
+        if let Some(book_id) = book_id { search["book_id"] = json!(book_id); }
+        state.personal_note_search(search)
         .unwrap_or_else(|error|json!({"hits":[],"semantic":{"status":"unavailable","reason":error.message}}))
     };
     Ok(json!({"explicit":explicit,"candidates":recalled,"relevance_policy":RELEVANCE_POLICY}))
 }
+
+/// Read a pinned body before carrying any of its words into an ordinary answer.
+pub(crate) fn reading_lines(
+    store: &memory::MemoryStore, context: &Value, tutor: &Value, reads: &mut Vec<NoteRef>,
+) -> Result<Vec<String>, read_tools::ToolError> {
+    fn line(page: &Value, explicit: bool) -> Option<String> {
+        let text = page["text"].as_str()?.trim();
+        if text.is_empty() { return None; }
+        let origin = match page["authorship"].as_str() {
+            Some("user") => "The reader previously wrote in a note",
+            Some("adopted_assistant") => "The reader previously saved this assisted draft",
+            _ if explicit => "A note selected by the reader contains",
+            _ => return None,
+        };
+        Some(format!("{origin}: “{}”", crate::tutor::reading_excerpt(text)))
+    }
+    let mut lines = Vec::new();
+    for page in context["explicit"]["explicit"].as_array().into_iter().flatten() {
+        if let Some(words) = line(page, true) { lines.push(words); }
+        if lines.len() == 2 { break; }
+    }
+    if !lines.is_empty() { return Ok(lines); }
+    let binding = &tutor["binding"];
+    let workspace = tutor.pointer("/learner_context/learning_opportunity/continuity/scope/learning_workspace_id");
+    let allowed = |scope: &Value| {
+        scope["book_id"].is_string() && scope["book_id"] == binding["source_id"]
+            && (scope["session_id"].is_null() || scope["session_id"] == binding["chat_session_id"])
+            && (scope["workspace_id"].is_null() || workspace == Some(&scope["workspace_id"]))
+    };
+    let query = tutor["current_request"].as_str().unwrap_or_default();
+    for hit in context["candidates"]["hits"].as_array().into_iter().flatten() {
+        if !allowed(&hit["context"])
+            || !matches!(hit["authorship"].as_str(), Some("user" | "adopted_assistant")) { continue; }
+        let mut input = hit["reference"].clone();
+        input["section"] = json!("body");
+        let page = store.read_personal_note_page(&input)?;
+        let Some(body) = page["text"].as_str().filter(|_| allowed(&page["context"])) else { continue };
+        // Search may have matched a linked source or a title. Select a passage
+        // only if the saved body itself contains the reader's relevant words.
+        let passages: Vec<_> = body.lines().filter(|line| !line.trim().is_empty()).collect();
+        let index = read_tools::LexicalTextIndex::new(passages.iter().copied());
+        let selected_text = index.search(query, 1, |_| true).first().map(|(chosen, _)|passages[*chosen])
+            .or_else(|| hit["excerpt"].as_str().filter(|text|hit["semantic_rank"].as_u64() == Some(1)
+                && !text.trim().is_empty() && body.contains(text)));
+        let Some(selected_text) = selected_text.map(str::to_owned) else { continue };
+        if page["next_start_char"].is_null() { observe(&page, reads); }
+        let mut passage = page;
+        passage["text"] = json!(selected_text);
+        if let Some(words) = line(&passage, false) { lines.push(words); }
+        break;
+    }
+    Ok(lines)
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    #[test]
+    fn reading_note_uses_the_pinned_saved_words_in_the_current_scope() {
+        let document = std::env::temp_dir().join(format!("ub-reading-note-{}.json", uuid::Uuid::now_v7()));
+        let mut store = memory::MemoryStore::open(&document).unwrap();
+        let old_words = "I assumed a paused stopwatch counted only time in motion.";
+        let saved = store.create_personal_note(serde_json::from_value(json!({
+            "content":old_words,"authorship":"adopted_assistant",
+            "context":{"book_id":"clock","session_id":"chat","workspace_id":"lab"}
+        })).unwrap(), "save-clock-thought", "t1").unwrap();
+        let reference = json!({"note_id":saved.note_id,"revision":1});
+        let hit = json!({"reference":reference,"authorship":"adopted_assistant","lexical_rank":1,
+            "context":{"book_id":"clock","session_id":"chat","workspace_id":"lab"},"excerpt":"retrieval preview only"});
+        let tutor = json!({"current_request":"Does a paused stopwatch keep counting?",
+            "binding":{"source_id":"clock","chat_session_id":"chat"},
+            "learner_context":{"learning_opportunity":{"continuity":{"scope":{"learning_workspace_id":"lab"}}}}});
+        let context = json!({"candidates":{"hits":[hit]}});
+        let mut reads = Vec::new();
+        let lines = reading_lines(&store, &context, &tutor, &mut reads).unwrap();
+        assert_eq!(lines, [format!("The reader previously saved this assisted draft: “{old_words}”")]);
+        assert_eq!(reads.len(), 1);
+        for pointer in ["/binding/chat_session_id", "/binding/source_id", "/learner_context/learning_opportunity/continuity/scope/learning_workspace_id"] {
+            let mut other = tutor.clone();
+            *other.pointer_mut(pointer).unwrap() = json!("another");
+            assert!(reading_lines(&store, &context, &other, &mut Vec::new()).unwrap().is_empty());
+        }
+        let mut unrelated = tutor;
+        unrelated["current_request"] = json!("Photosynthesis and xylem");
+        assert!(reading_lines(&store, &context, &unrelated, &mut Vec::new()).unwrap().is_empty());
+        std::fs::remove_file(document).unwrap();
+    }
+}
+
 pub fn validate_adoption(request: &Value, reads: &[NoteRef]) -> Result<(), read_tools::ToolError> {
     let field = match request["operation"].as_str() {
         Some("select") => &request["move"]["note_refs"],

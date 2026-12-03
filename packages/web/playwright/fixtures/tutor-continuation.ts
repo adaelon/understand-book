@@ -47,6 +47,13 @@ export async function setup(page: Page, surface: 'markdown' | 'pdf', ready: bool
     const body = route.request().method() === 'POST' ? route.request().postDataJSON() : {};
     let result: unknown;
     if (path === '/api/desktop/status') result = {desktop_host:false,reader_only:true,active_book:true};
+    else if (path === '/api/model-settings') result = {
+      configured:true, source:'settings', settings:{
+        revision:1, services:[{id:'local',name:'Local',base_url:'http://127.0.0.1/v1',auth:'none',headers:{},deployment:{kind:'direct'}}],
+        models:[{id:'reader',service_id:'local',name:'Reader',model_id:'fixture',api_protocol:'openai_chat_completions',mode:'native',capabilities:{native_tools:true,images:true},generation:{}}],
+        bindings:{default_model:'reader'}
+      }
+    };
     else if (path === '/api/book/video_playback' || path === '/api/book/music_context') result = null;
     else if (path === '/api/book/build_workbench') result = {book_id:scenario.book_id,readiness:{route:'reader'},input:{manifest:null},source_review:{unresolved:[]}};
     else if (path === '/api/book/manifest') result = {tree:[

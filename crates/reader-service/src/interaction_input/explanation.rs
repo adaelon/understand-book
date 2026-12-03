@@ -16,7 +16,7 @@ pub fn attempt(input: &Value) -> Result<Option<ExplanationAttempt>, ToolError> {
 }
 
 pub fn can_retry(turn: &AgentChatTurn, attempt: &ExplanationAttempt) -> bool {
-    turn.status == AgentAssistantStatus::Failed
+    turn.domain.local_agent.is_none() && turn.status == AgentAssistantStatus::Failed
         && turn.domain.teach_back_attempts.first().is_some_and(|first| first.expression_id == attempt.expression_id)
         && !turn.domain.teach_back_attempts.contains(attempt)
 }

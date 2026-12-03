@@ -38,7 +38,7 @@ impl ModelAdapter for RecordingAdapter {
         Err(AdapterError { spend_stop:None, message:"unexpected inner query".into() })
     }
     fn complete_structured(&self, request: CompletionRequest) -> Result<Value, AdapterError> {
-        if request.system.contains("你整理 Understand Book 普通对话中已经发生的理解变化") {
+        if request.system.contains("You record learning observations from completed Understand Book exchanges.") {
             let input: Value = serde_json::from_str(&request.user).unwrap();
             self.samples.lock().unwrap().push(("coach".into(),input.clone()));
             return Ok(fixture_guidance(&input));

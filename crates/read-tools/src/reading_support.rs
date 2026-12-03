@@ -41,6 +41,25 @@ pub struct ReadingSupport {
     pub connection: Option<ReadingConnection>,
 }
 
+/// A cited premise of a later argument. Sharing a chapter or one actor alone
+/// does not establish that a reader's earlier words discussed this relationship.
+pub struct ReadingPremise {
+    pub span: Span,
+    pub topics: Vec<String>,
+}
+
+impl ReadingPremise {
+    pub fn discussed_in(&self, words: &str) -> bool {
+        let words = words.to_lowercase();
+        self.topics
+            .iter()
+            .filter(|name| mentions(&words, name))
+            .take(2)
+            .count()
+            == 2
+    }
+}
+
 fn locations(node: &GraphNode) -> impl Iterator<Item = &str> {
     node.occurrences
         .iter()
@@ -73,6 +92,180 @@ fn matches_focus(focus: ReadingFocus, role: &str) -> bool {
 }
 
 impl Book {
+    fn opening_argument<'a>(
+        &'a self,
+        unit: &'a super::BookStructureSpineUnit,
+    ) -> Option<(&'a str, &'a str)> {
+        let lid = unit.summary.evidence_lids.iter().find(|lid| {
+            super::lid_contains(&unit.lid, lid)
+                && self.node(lid).is_ok_and(|n| n.children.is_empty())
+        })?;
+        let summary = self
+            .discourse_item(lid)
+            .and_then(|item| item.local_summary.as_deref())
+            .or_else(|| {
+                self.book_structure()?
+                    .key_stops
+                    .iter()
+                    .find(|stop| stop.lid == *lid)
+                    .map(|stop| stop.reason.text.as_str())
+            })
+            .unwrap_or_default();
+        Some((lid, summary))
+    }
+
+    /// Reverse a published direct dependency when its opening argument addresses
+    /// the named topics in this question. Work from the outline's cited leaves,
+    /// independent of the size of the private reading history.
+    pub fn reading_premises(&self, query: &str) -> Vec<ReadingPremise> {
+        self.reading_premises_at(query, &[])
+    }
+
+    /// An explicit selection locates the downstream argument whose premises
+    /// may be recalled. Other passages in the same chapter do not locate it.
+    pub fn reading_premises_at(&self, query: &str, selected: &[Span]) -> Vec<ReadingPremise> {
+        let Some(outline) = self.book_structure() else {
+            return Vec::new();
+        };
+        let mut dependent = outline
+            .spine
+            .iter()
+            .filter(|u| !u.depends_on.is_empty())
+            .peekable();
+        if dependent.peek().is_none() {
+            return Vec::new();
+        }
+        let query = query.to_lowercase();
+        let names: HashSet<&str> = self
+            .base
+            .graph_nodes
+            .iter()
+            .filter(|n| n.node_type != GraphNodeType::Claim)
+            .map(|n| n.name.as_str())
+            .collect();
+        let asked: Vec<_> = names
+            .iter()
+            .copied()
+            .filter(|name| mentions(&query, name))
+            .collect();
+        if asked.is_empty() {
+            return Vec::new();
+        }
+        let mut premises = Vec::new();
+        for unit in dependent {
+            let Some((opening, summary)) = self.opening_argument(unit) else {
+                continue;
+            };
+            if !selected.is_empty() && !self.source_span(opening).is_some_and(|opening| {
+                selected.iter().any(|span| span.start < opening.end && opening.start < span.end)
+            }) {
+                continue;
+            }
+            let summary = summary.to_lowercase();
+            if !asked.iter().all(|name| mentions(&summary, name)) {
+                continue;
+            }
+            let Ok(passage) = self.text(opening, None) else {
+                continue;
+            };
+            let passage = passage.to_lowercase();
+            let shared: Vec<_> = names
+                .iter()
+                .copied()
+                .filter(|name| mentions(&passage, name) || mentions(&summary, name))
+                .collect();
+            for basis in &unit.depends_on {
+                let Some(index) = self.matching_spine_index(outline, basis) else {
+                    continue;
+                };
+                for lid in &outline.spine[index].summary.evidence_lids {
+                    if !super::lid_contains(basis, lid) {
+                        continue;
+                    }
+                    let Some(prior) = self
+                        .discourse_item(lid)
+                        .and_then(|d| d.local_summary.as_deref())
+                    else {
+                        continue;
+                    };
+                    let prior = prior.to_lowercase();
+                    let mut topics: Vec<_> = shared
+                        .iter()
+                        .copied()
+                        .filter(|name| mentions(&prior, name))
+                        .map(str::to_owned)
+                        .collect();
+                    if topics.len() < 2 {
+                        continue;
+                    }
+                    topics.sort();
+                    if let Some(span) = self.source_span(lid) {
+                        premises.push(ReadingPremise {
+                            span: span.clone(),
+                            topics,
+                        });
+                    }
+                }
+            }
+        }
+        premises
+    }
+
+    /// Open a later argument only when the published outline makes it depend
+    /// on this section and its opening evidence continues a topic in the query.
+    pub fn reading_continuation(&self, query: &str, anchor: &str) -> Option<ReadingSupport> {
+        let outline = self.book_structure()?;
+        let index = self.matching_spine_index(outline, anchor)?;
+        let origin = &outline.spine[index];
+        let mut later = outline.spine[index + 1..].iter().filter_map(|unit| {
+            let basis = unit.depends_on.iter().find(|lid| super::lid_contains(lid, anchor))?;
+            Some((unit, basis))
+        }).peekable();
+        later.peek()?;
+        let query = query.trim().to_lowercase();
+        let origin_summary = origin.summary.text.to_lowercase();
+        let exact_topic = mentions(&origin_summary, &query);
+        let topics: Vec<_> = self.base.graph_nodes.iter().filter(|topic| {
+            topic.node_type != GraphNodeType::Claim
+                && mentions(&query, &topic.name)
+                && (mentions(&origin_summary, &topic.name)
+                    || locations(topic).any(|lid| super::lid_contains(&origin.lid, lid)))
+        }).collect();
+        if topics.is_empty() && !exact_topic {
+            return None;
+        }
+        let mut best = None;
+        let mut best_matches = 0;
+        for (unit, basis) in later {
+            let Some((lid, summary)) = self.opening_argument(unit) else { continue; };
+            let discourse = self.discourse_item(lid);
+            let summary = summary.to_lowercase();
+            let mut shared: Vec<_> = topics.iter()
+                .filter(|topic| locations(topic).any(|at| at == lid) || mentions(&summary, &topic.name))
+                .map(|topic| topic.name.clone()).collect();
+            shared.sort();
+            shared.dedup();
+            if shared.is_empty() && exact_topic && mentions(&summary, &query) {
+                shared.push(query.clone());
+            }
+            if shared.len() > best_matches {
+                best_matches = shared.len();
+                let role = discourse.and_then(|item| item.local_function.as_deref()).unwrap_or("occurrence");
+                best = Some(ReadingSupport {
+                    topics: shared,
+                    passage: ReadingPassage { lid: anchor.to_owned(), end_lid: None, role: "occurrence".into() },
+                    connection: Some(ReadingConnection {
+                        from: unit.lid.clone(), relation: "depends_on".into(), to: basis.clone(),
+                        direction: "backward".into(),
+                        passage: ReadingPassage { lid: lid.into(), end_lid: None, role: role.into() },
+                        example: None,
+                    }),
+                });
+            }
+        }
+        best
+    }
+
     /// Turn a whole-section address into a leaf within the page actually delivered.
     /// The previous teaching focus can locate that leaf even for a reply like "continue".
     pub fn reading_leaf(

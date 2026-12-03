@@ -84,6 +84,20 @@ test("desktop answer opens a continuous reader at the citation and reads in both
   await expect(sourceButtons).toHaveCount(2);
   await expect(sourceButtons.nth(0)).toContainText("Materials and … [1]");
   await expect(sourceButtons.nth(1)).toContainText("2 个来源");
+  const answer = page.locator('.answer-markdown').first();
+  await expect(answer.locator('p > .agent-source-button:last-child')).toHaveCount(2);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await answer.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.keyboard.press('ControlOrMeta+c');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied.trim().replaceAll('\r\n', '\n')).toBe('剪接调控会改变心肌细胞的转录本构成，并影响疾病相关通路。\n\n不同实验队列提供了相互补充的证据。');
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
   const paragraphBox = await page.locator(".answer-markdown p").first().boundingBox();
   const buttonBox = await sourceButtons.first().boundingBox();
   expect(buttonBox!.y).toBeLessThan(paragraphBox!.y + paragraphBox!.height);

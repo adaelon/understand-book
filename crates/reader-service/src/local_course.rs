@@ -62,7 +62,7 @@ pub(crate) fn request(user: &UserRuntime, workspace: &ReaderWorkspace, book_id: 
             if query.get("source").is_some_and(|s| s == "1") {
                 if run.source_excerpt.is_none() { return Err(invalid("请先打开本课原文")); }
                 let range = crate::EvidenceRange { start_lid: source.start_lid.clone(), end_lid: source.end_lid.clone(), ranges: vec![] };
-                return crate::board_api::text_source_window(&workspace.book, &format!("{id}:source"), &range, None,
+                return crate::board_api::text_source_window(&workspace.book, &workspace.book_dir, &format!("{id}:source"), &range, None,
                     &json!({"anchor_lid":query.get("anchor_lid"),"direction":query.get("direction"),"include_outline":query.get("include_outline").is_none_or(|v|v!="false")}));
             }
             return Ok(json!(store.course_view(id)?));

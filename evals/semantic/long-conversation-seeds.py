@@ -16,8 +16,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 helpers = runpy.run_path(str(ROOT / "scripts/verify-long-conversation-compaction.py"))
-acp, host = helpers["acp"], helpers["host"]
-QUESTIONS = runpy.run_path(str(ROOT / "scripts/verify-long-conversation-acp.py"))["QUESTIONS"][:7]
+call, await_value, write_json, environment, host = (helpers[name] for name in ("call", "await_value", "write_json", "environment", "host"))
+QUESTIONS = [
+    '讲义先给数值、再写公式，学习率全篇用 η。例子先取 0.1。等我明确说保存再写笔记。先讨论，等我说整理时再做一页窄屏讲义。',
+    '采用这个一维例子：L(w)=(w-2)^2，从 w=0 开始。先看导数。',
+    '导数的符号怎样决定更新方向？',
+    '刚才的示例值改为 0.01，接着看。',
+    '为什么接近最低点时更新量会变小？',
+    '请再讨论一步，离最低点更远时会发生什么？',
+    '现在检查一下上一步推导的依据。',
+]
 READING_TURNS = (2, 3, 5, 6, 7)
 SOURCE = ROOT / "output/spaces-llm/科学空间-大模型文章合集.md"
 PREVIOUS = Path("docs/performance/ex11-local-demonstrations/ex11.7/batch1/runs/learning-1/history.json")
@@ -96,11 +104,11 @@ def make_book(book, groups):
     book_id = "long-conversation-learning-rate"
     parent = {"lid": "1", "path": [1], "kind": "chapter", "children": [node["lid"] for node in nodes],
               "span": {"start": 0, "end": offset-1}}
-    acp.write_json(book / "base.json", {"book_id": book_id, "lid_nodes": [parent]+nodes,
+    write_json(book / "base.json", {"book_id": book_id, "lid_nodes": [parent]+nodes,
                                        "graph_nodes": [], "graph_edges": []})
     profile = json.loads((ROOT / ".understand-book/quickstart-demo/profile_metadata.json").read_bytes())
     profile["header"]["book_id"] = book_id
-    acp.write_json(book / "profile_metadata.json", profile)
+    write_json(book / "profile_metadata.json", profile)
     (book / "source.txt").write_text(source, encoding="utf-8", newline="\n")
     return manifest
 
@@ -140,7 +148,7 @@ def run_arm(root, arm, reader, book, manifest, discussion, originals):
     with ThreadingHTTPServer(("127.0.0.1", 0), Teacher) as teacher:
         teacher.calls = 0
         url = f"http://127.0.0.1:{teacher.server_port}/v1"
-        env = acp.environment(work, url)
+        env = environment(work, url)
         env["UNDERSTAND_BOOK_WEB_DIST"] = str(ROOT / "packages/web/dist")
         config = {"revision": 0, "services": [{"id": "loop", "name": "Fixture", "base_url": url,
                   "auth": "none", "api_key": "", "headers": {}, "deployment": {"kind": "direct"}}],
@@ -148,7 +156,7 @@ def run_arm(root, arm, reader, book, manifest, discussion, originals):
                   "api_protocol": "openai_chat_completions", "mode": "native", "context_window_tokens": 1000000,
                   "output_token_limit": 4096, "capabilities": {"native_tools": True, "json_object": True}}],
                   "bindings": {"default_model": "fixture"}}
-        acp.write_json(work / "model-settings.json", config)
+        write_json(work / "model-settings.json", config)
         env["UNDERSTAND_BOOK_MODEL_SETTINGS"] = str(work / "model-settings.json")
         threading.Thread(target=teacher.serve_forever, daemon=True).start()
         try:
@@ -166,27 +174,27 @@ def run_arm(root, arm, reader, book, manifest, discussion, originals):
                             for article in articles:
                                 parts = []
                                 for lid in article["lids"]:
-                                    read = acp.call(api + "/book/text?lid=" + lid)
+                                    read = call(api + "/book/text?lid=" + lid)
                                     parts.append(read["text"])
                                     reads.append({"lid": lid, "characters": len(read["text"])})
                                 passage = "".join(parts)
                                 if passage != originals[article["url"]]:
                                     raise RuntimeError(f"Reader source differs: {article['title']}")
                                 question += passage + "\n"
-                    accepted = acp.call(api + "/agent/runs", {"message": question})
+                    accepted = call(api + "/agent/runs", {"message": question})
                     desc = accepted.get("descriptor", accepted)
                     def terminal():
-                        value = acp.call(api+"/agent/runs/"+desc["turn_id"])
+                        value = call(api+"/agent/runs/"+desc["turn_id"])
                         return value if value["persistence_state"] in ("saved", "failed", "unsaved") else None
-                    done = acp.await_value(terminal, 90)
+                    done = await_value(terminal, 90)
                     if done["execution_state"] != "completed" or done["final_view"]["outcome"]["answer"] != NEUTRAL:
-                        acp.write_json(work / f"failed-turn-{index}.json", done)
+                        write_json(work / f"failed-turn-{index}.json", done)
                         raise RuntimeError(f"Seed turn {index}: {done['final_view'].get('error')}")
                     turns.append({"turn": index, "id": desc["turn_id"], "chat": desc["session_id"],
                                   "question_characters": len(question), "reader_reads": reads})
                     questions.append(question)
             with host(work, reader, env, book) as (api, reopen_pid):
-                history = acp.call(api+"/agent/history")
+                history = call(api+"/agent/history")
                 saved = history["current"]
                 if (saved["id"] != turns[0]["chat"] or [t["user"] for t in saved["turns"]] != questions
                         or any(t["status"] != "completed" for t in saved["turns"])):
@@ -198,7 +206,7 @@ def run_arm(root, arm, reader, book, manifest, discussion, originals):
     if notes or len(set(t["chat"] for t in turns)) != 1:
         raise ValueError("Seed state changed book, chat, or notes")
     shutil.copytree(memory, root / (arm+"-memory"), ignore=shutil.ignore_patterns("*.lock"))
-    acp.write_json(root / (arm+".json"), {"arm": arm, "turns": turns, "initial_notes": len(notes),
+    write_json(root / (arm+".json"), {"arm": arm, "turns": turns, "initial_notes": len(notes),
                                          "controlled_teacher_calls": teacher.calls, "paid_calls": 0,
                                          "restored_questions_verified": len(questions), "reader_pids": [pid, reopen_pid]})
 
@@ -216,7 +224,7 @@ if __name__ == "__main__":
     manifest = make_book(book, groups)
     originals = {url: passage for group in groups for _, url, passage in group}
     discussion = earlier_discussion()
-    acp.write_json(root / "sources.json", {"archive": str(args.archive), "groups": manifest,
+    write_json(root / "sources.json", {"archive": str(args.archive), "groups": manifest,
                   "shared_historical_discussion": {"source": PREVIOUS.as_posix(), **discussion}})
     for arm in ("short", "long"):
         run_arm(root, arm, args.reader.resolve(), book, manifest, discussion, originals)

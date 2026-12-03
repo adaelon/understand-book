@@ -155,9 +155,12 @@ pub(crate) struct RunAdmissions {
 }
 impl RunAdmissions {
     pub(crate) fn with_limits(
-        control: ControlStore,
+        mut control: ControlStore,
         limits: Arc<crate::service_limits::ServiceLimits>,
     ) -> Self {
+        // Admission checks the queue and writes its reservation in the same transaction.
+        // Reserve the writer before reading so a concurrent accounting commit cannot invalidate that snapshot.
+        control.connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         let model_settings_path=control.writer.root().join("model-settings.json");
         Self {
             limits,
@@ -447,7 +450,18 @@ impl RunAdmissions {
         let user = context.user.lock().unwrap();
         let saved = frozen_input(&user, row)?.ok_or_else(|| if row.state == "preparing" { preparing() } else { closed() })?;
         if &saved.normalized != normalized {
-            return Err(fault("REQUEST_KEY_CONFLICT", "conflict"));
+            // A reconnected Reader can replay its page request from a new attachment
+            // after the page turn itself has become the chat head.
+            if !saved.normalized["presentation_source_turn_id"].is_string() {
+                return Err(fault("REQUEST_KEY_CONFLICT", "conflict"));
+            }
+            let mut replay = normalized.clone();
+            for stamp in ["generation", "expected_revision", "attachment_id", "expected_chat_head"] {
+                replay[stamp] = saved.normalized[stamp].clone();
+            }
+            if replay != saved.normalized {
+                return Err(fault("REQUEST_KEY_CONFLICT", "conflict"));
+            }
         }
         if row.state == "preparing" { return Err(preparing()); }
         Ok(descriptor(row))
@@ -652,6 +666,9 @@ impl RunAdmissions {
             let mut session = user.agent_history.sessions.iter().find(|s| s.id == chat)
                 .ok_or_else(missing)?.clone();
             let related_goal = interaction_input::related_goal(&user, Some(chat), interaction.as_ref());
+            let source_id = request["presentation_source_turn_id"].as_str();
+            let source_goal = presentation_phase::source_goal(&mut session, source_id)?;
+            let wants_page = presentation_requested(&request)?;
             let turn_ref = append_pending_agent_turn(
                 &mut session,
                 display_user,
@@ -659,13 +676,16 @@ impl RunAdmissions {
                 question_quote.clone(),
                 presentation_follow_up.clone(),
                 request["teaching_ref"].as_str().map(str::to_owned),
-                related_goal.as_deref().or_else(|| request["goal_id"].as_str()),
+                source_goal.as_deref().or(related_goal.as_deref()).or_else(|| request["goal_id"].as_str()),
                 request["goal_action"].as_str(),
                 row.publication.clone(),
                 Some(&row.turn),
-                presentation_requested(&request)?,
+                wants_page,
                 now,
             )?;
+            let domain = &mut session.turns.last_mut().unwrap().domain;
+            domain.presentation_requested = wants_page;
+            domain.presentation_source_turn_id = source_id.map(str::to_owned);
             session.turns.last_mut().unwrap().domain.choice_event = interaction_input::choice_event(&user, interaction.as_ref(), &turn_ref, now)?;
             session.turns.last_mut().unwrap().domain.interaction = interaction;
             session.turns.last_mut().unwrap().domain.teach_back_attempts = interaction_input::explanation::attempt(input)?.into_iter().collect();
@@ -946,8 +966,7 @@ impl RunAdmissions {
             .cloned()
         {
             let turn = find_turn(user, row).unwrap();
-            stream.finish(Some(json!({"turn_id":turn.turn_id,"status":turn.status,"error":turn.error,"outcome":turn.outcome,
-                "board_commits":session_runtime::board_commits(turn)})),None);
+            stream.finish(Some(authorization::turn_json(turn)), None);
         }
         Ok(())
     }
@@ -1295,7 +1314,7 @@ impl RunAdmissions {
             Some(sink),
             observation.as_ref().map(|run| run.event_anchor()).unwrap_or_else(std::time::Instant::now),
             |adapter, prepared, context| {
-                run_precommitted_with_ports(&user_port, &mut port, adapter, prepared, context)
+                run_precommitted_with_ports(&user_port, &mut port, adapter, prepared, context, None)
             },
         );
         finished.summary.usage = Some(adapter.usage.lock().unwrap().clone());
@@ -1316,9 +1335,9 @@ impl RunAdmissions {
         }
         match saved {
             Ok(view) => {
-                stream.finish(Some(view), None);
                 self.point("terminal")?;
                 self.update(&row, "settled", false)?;
+                stream.finish(Some(view), None);
             }
             Err(_) => {
                 stream.finish(None, Some(json!({
@@ -1363,17 +1382,14 @@ impl RunAdmissions {
         let cursors = agent_history_review_cursors(&user.agent_history);
         user.store.reconcile_review_jobs(&cursors, &now)?;
         self.record_completed(user, &reference)?;
-        if let Some(stream) = self.state.lock().unwrap().streams
-            .get(&(row.owner.clone(), row.turn.clone())).cloned()
-        {
+        let stream = self.state.lock().unwrap().streams
+            .get(&(row.owner.clone(), row.turn.clone())).cloned();
+        self.update(row, "settled", false)?;
+        if let Some(stream) = stream {
             let turn = find_turn(user, row).ok_or_else(missing)?;
-            stream.finish(Some(json!({
-                "turn_id":turn.turn_id,"status":turn.status,"error":turn.error,"outcome":turn.outcome,
-                "board_follow_up":turn.board_follow_up,"board_delivery":turn.board_delivery,
-                "board_delivery_error":turn.board_delivery_error,"board_commits":session_runtime::board_commits(turn),
-            })), None);
+            stream.finish(Some(authorization::turn_json(turn)), None);
         }
-        self.update(row, "settled", false)
+        Ok(())
     }
     fn save_finished(
         &self,
@@ -1654,8 +1670,8 @@ impl RunAdmissions {
         if let Some(run) = unsaved {
             match self.save_finished(&run.user, &run.prepared, &run.finished) {
                 Ok(view) => {
-                    run.stream.finish(Some(view), None);
                     self.update(&row, "settled", false)?;
+                    run.stream.finish(Some(view), None);
                 }
                 Err(e) => {
                     self.state.lock().unwrap().unsaved.insert(key, run);
@@ -1834,6 +1850,29 @@ fn validate_frozen(
         Ok(())
     } else {
         Err(fault("RUN_INPUT_INCOMPLETE", "conflict"))
+    }
+}
+
+#[cfg(test)]
+mod queue_write_tests {
+    use super::*;
+
+    #[test]
+    fn admission_queue_check_keeps_its_snapshot_writable() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = crate::control_store::ServiceWriter::acquire(root.path()).unwrap();
+        let runs = RunAdmissions::with_limits(ControlStore::open(writer).unwrap(), Default::default());
+        let accounting = rusqlite::Connection::open(root.path().join("control.sqlite")).unwrap();
+        accounting.busy_timeout(std::time::Duration::ZERO).unwrap();
+
+        let mut state = runs.state.lock().unwrap();
+        let admission = state.control.connection.transaction().unwrap();
+        let pending: i64 = admission.query_row("SELECT count(*) FROM run_admissions", [], |row| row.get(0)).unwrap();
+        assert_eq!(pending, 0);
+        let contention = accounting.execute_batch("BEGIN IMMEDIATE").expect_err("queue reads must reserve the write transaction");
+        assert_eq!(contention.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy));
+        admission.commit().unwrap();
+        accounting.execute_batch("BEGIN IMMEDIATE; COMMIT").unwrap();
     }
 }
 

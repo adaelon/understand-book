@@ -122,18 +122,7 @@ pub(crate) fn execute(
     port: &impl UserStatePort,
     adapter: &dyn ModelAdapter,
     context: &mut RunContext,
-) -> Result<(Option<OuterOutcome>, usize, u32), ToolError> {
-    execute_with(prepared, port, context, |stage, instructions, packet| {
-        teach_back::sample_model(adapter, stage, instructions, packet)
-            .map_err(runtime::AdapterError::into_tool_error)
-    })
-}
-
-pub(crate) fn execute_with(
-    prepared: &PreparedAgentChat,
-    port: &impl UserStatePort,
-    context: &mut RunContext,
-    mut sample: impl FnMut(TeachBackStage, &str, &Value) -> Result<(String, u32), ToolError>,
+    skills: &str,
 ) -> Result<(Option<OuterOutcome>, usize, u32), ToolError> {
     port.with_user(|u| prepared.scope.check_user(u))?;
     let interaction: ResolvedInteraction = serde_json::from_value(
@@ -193,14 +182,16 @@ pub(crate) fn execute_with(
         |stage, instructions, packet: &Value| {
             context.cancellation.check()?;
             port.check_access()?;
-            let localized;
-            let instructions = if let Some(language) = &language {
-                localized = format!("{instructions}\n\n{language}");
-                &localized
-            } else {
-                instructions
-            };
-            let (text, usage) = sample(stage, instructions, packet)?;
+            let mut instructions = instructions.to_owned();
+            if let Some(language) = &language {
+                instructions.push_str("\n\n");
+                instructions.push_str(language);
+            }
+            if stage == TeachBackStage::ComparePassages {
+                instructions.push_str(skills);
+            }
+            let (text, usage) = teach_back::sample_model(adapter, stage, &instructions, packet)
+                .map_err(runtime::AdapterError::into_tool_error)?;
             calls += 1;
             tokens = tokens.saturating_add(usage);
             context.cancellation.check()?;
@@ -227,7 +218,16 @@ pub(crate) fn execute_with(
     // Keep just the visible comparison in conversational memory. Private requests,
     // raw proposals and diagnostics never become assistant messages.
     let (part, text) = match result? {
-        TeachBackResult::OrdinaryChat => return Ok((None, calls, tokens)),
+        TeachBackResult::OrdinaryChat => {
+            // A verified earlier round distinguishes help with this comparison
+            // from an ordinary question submitted on the initial explanation form.
+            if prior.is_some() {
+                if let Some(tutor) = &mut context.tutor {
+                    tutor["comparison_reply"] = serde_json::json!(true);
+                }
+            }
+            return Ok((None, calls, tokens));
+        }
         TeachBackResult::NeedsRevision => {
             let text = match context.response_language {
                 Some(runtime::response_language::ResponseLanguage::English) =>

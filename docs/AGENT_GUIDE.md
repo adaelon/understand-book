@@ -96,12 +96,12 @@ Test-Path (Join-Path $dest "base.json"), (Join-Path $dest "source.txt")
 
 打开首页右上角 **桌面设置**（或阅读器顶部 **更多阅读工具 → 打开桌面设置**），默认停留在 **AI 模型**：
 
-1. **选择服务商或添加服务**：内置 OpenAI、DeepSeek、Anthropic、Google Gemini、Ollama 模板；使用中转站、自建网关或 Magpie 时选择 **自定义服务**。
+1. **选择服务商或添加服务**：内置 OpenAI、DeepSeek、Anthropic、Google Gemini、Ollama 模板；本机 Magpie 可直接检测。使用其他中转站、自建网关时选择 **自定义服务**。
 2. **填写地址与密钥**：填入 Base URL 与 API Key（本机 Ollama 默认免密）。
 3. **获取或填写模型 ID**：点 **从服务获取型号** 选择模型，或手填模型 ID。
 4. **核对关键能力（重要）**：
    - 必须为支持工具调用的模型开启 **原生工具调用**（`capabilities.native_tools: true`），否则阅读 Agent 无法调用取文和检索工具。
-   - **推理模型务必留足输出上限**：例如 `output_token_limit` 建议设 `16384`（实测 `4096` 在教学/三图场景容易截断）。
+   - **推理模型务必留足输出上限**：型号额度允许时可为 `output_token_limit` 留出 `16384`（实测 `4096` 在教学/三图场景容易截断）。网关预设会取型号的实际额度与上下文窗口允许的值。
 5. **绑定用途与验证**：设为默认模型（可按需为主 Agent、教学反馈、后台任务分别指定不同模型），点 **保存并应用**，再点 **测试文本生成** 验证连通。
 
 ### 支持的 API 协议
@@ -128,16 +128,9 @@ Test-Path (Join-Path $dest "base.json"), (Join-Path $dest "source.txt")
 
 ### 将 Magpie 接入 Understand Book 的步骤
 
-1. **安装并启动 Magpie**：按 [`yetone/magpie`](https://github.com/yetone/magpie) 说明启动菜单栏应用或终端网关（`magpie tui`），确认本机网关正在 `http://127.0.0.1:3425` 运行，并在 Magpie 中启用想要路由的模型或路由组。
-2. **在 Understand Book 中添加自定义服务**：
-   - 打开 **桌面设置 → AI 模型 → 添加服务**，选择 **自定义服务**。
-   - **服务地址（Base URL）**：`http://127.0.0.1:3425/v1`
-   - **API Key**：`magpie`（如在 Magpie 中修改过网关密钥，请填对应密钥）
-   - **协议**：`OpenAI Chat Completions`（`openai_chat_completions`）
-3. **选择模型并开启工具调用**：
-   - 点击 **从服务获取型号**（自动拉取 `GET http://127.0.0.1:3425/v1/models` 返回的模型清单，例如 `codex/...`、`agy-cli/...` 或自定义路由组名），或直接手填模型 ID。
-   - 确认开启 **原生工具调用**（`native_tools: true`），推理模型将输出上限设为 `16384`。
-   - 点击 **保存并应用**，再用 **测试文本生成** 确认 Magpie 转发成功。
+1. 在 Magpie 登录订阅或配置 API 路线，启动本机网关。默认地址为 `http://127.0.0.1:3425/v1`。[Magpie 使用说明](https://github.com/yetone/magpie)
+2. 打开本地 Reader 的 **AI 模型**，或使用问答框里的 Magpie 入口。Reader 从网关获取型号。只有一条适用路线时点击型号启用，多条路线时选择要使用的完整 ID 再启用。
+3. 书内问答需要工具调用，制作演示还需要图像输入。按网关返回的能力或该型号的实际能力确认。保存后，问答框显示当前生效的型号，可以继续发送刚才的问题。首次配置写入默认模型，已有配置时仅切换书内主 Agent 用途。
 
 ### 对应的 `settings.json` 中 `model_settings` 片段参考
 
@@ -176,7 +169,6 @@ Test-Path (Join-Path $dest "base.json"), (Join-Path $dest "source.txt")
 }
 ```
 
-> **搭配提示**：如果在 Understand Book 中同时使用 **「我的 Agent」**（ACP 接入 Codex / OpenCode / Claude Code），Magpie 同样可以统一管理这些外部 Agent 底层所使用的模型与配额回退，形成“Understand Book 负责书库、取证和教学编排 + Magpie 负责本机多模型统一路由”的组合。
 
 ---
 
@@ -228,13 +220,12 @@ Test-Path (Join-Path $dest "base.json"), (Join-Path $dest "source.txt")
 - 可按需开启 **演示页**，让回答附带可交互的可视化讲解页；
 - 可从回答的任意原句另开 **追问对话** 分支，不污染主线。
 
-### 让外部 Agent 与 Understand Book 协作的三种方式
+### 让外部 Agent 与 Understand Book 协作
 
-1. **应用内「我的 Agent」（ACP）**：在 **桌面设置 → 书库与工具 → 我的 Agent** 连接 OpenCode、Codex 或自定义 ACP 命令，测试连接后在问答框旁切换该 Agent 读当前书（与内置模型共享取证、「我来解释一下」和闭卷编排）。
-2. **访客只读 MCP（让外部 Agent 查指定一本书）**：
+1. **访客只读 MCP（让外部 Agent 查指定一本书）**：
    - stdio 命令：`<安装目录>\bin\book_mcp.exe "<书籍 prebuilt 绝对路径>"`
    - 只读该书检索、原文、结构与元数据，不接触用户私人笔记。
-3. **个人学习 CLI & MCP（跨工具接续任务与笔记）**：
+2. **个人学习 CLI & MCP（跨工具接续任务与笔记）**：
    - 在 **桌面设置 → 书库与工具 → 个人学习连接** 勾选授权书籍和权限（读 / 写笔记高亮 / 导航 / 导入管理），复制凭证。
    - 配对终端（避免把凭证写进命令行参数）：
      ```powershell
@@ -259,7 +250,7 @@ Test-Path (Join-Path $dest "base.json"), (Join-Path $dest "source.txt")
 
 ### 深入原理一：「我来解释一下」为什么不会“替学生脑补”？（两阶段隔离与双局部图）
 
-普通聊天里，AI 已经看过标准答案，听学生说一句含糊的结论时很容易自动脑补学生没讲出的前提，然后夸一句“你理解得很对”。Understand Book 在后端用**公共 Reader 统一编排的两阶段机制**从架构上阻断这种假通过（内置模型和本机 ACP 均强制走同一编排）：
+普通聊天里，AI 已经看过标准答案，听学生说一句含糊的结论时很容易自动脑补学生没讲出的前提，然后夸一句“你理解得很对”。Understand Book 在后端用**公共 Reader 统一编排的两阶段机制**从架构上阻断这种假通过：
 
 1. **非解释分流闸门**：点击「我来解释一下」后，如果用户发的其实是纯求助或新提问（如“这个公式里的 $n$ 是什么，能再讲一遍吗？”），系统直接分流回普通问答，不会硬画空图，也不误记理解证据。
 2. **阶段 1：盲抽学生表达（完全隔离）**：
@@ -298,6 +289,6 @@ Test-Path (Join-Path $dest "base.json"), (Join-Path $dest "source.txt")
 | --- | --- | --- |
 | 安装 Windows 本地版 | 引导下载 `v0.3.18` 的 `UnderstandBookLocalSetup.exe`，提醒在目录页可选 D/E 盘 | 切勿删除用户既有 `%LOCALAPPDATA%\app.understandbook.local` 数据 |
 | 把 GitHub 上的书放进书库 | 读取 `settings.json` 找 `library_root` → 下载对应 Release ZIP → 将 `prebuilt/` 复制到 `library_root/<书名>` → 校验 `base.json` 和 `source.txt` | 不要把外层包目录（含 `original/`）误当作书根；不要把 `.build/` 打进分享包 |
-| 配置模型 API / 搭配 Magpie | 确认服务商或 Magpie（`http://127.0.0.1:3425/v1`）可用 → 在界面或安全合并写入 `settings.json` 的 `model_settings` → 开启 `native_tools: true`、推理模型输出上限留足 `16384` | 保留 `settings.json` 其他字段；绝不泄露或提交用户 API Key |
+| 配置模型 API / 搭配 Magpie | 确认服务商或 Magpie（`http://127.0.0.1:3425/v1`）可用 → 在界面或安全合并写入 `settings.json` 的 `model_settings` → 开启 `native_tools: true`、在型号额度内为教学留足输出空间 | 保留 `settings.json` 其他字段；绝不泄露或提交用户 API Key |
 | 启用离线语音 | 优先推荐界面「离线语音识别模型」选 D/E 盘目录 + `HF-Mirror` 下载；或调 `/api/reader/voice-model/download` / `/select` | `v0.3.18` 已内置 Python 运行环境，无需用户自己装 Python 或跑 `pip` |
 | 外部 Agent 读用户的书 | 只查指定书用 `book_mcp "<书籍目录>"`；跨会话记笔记/留任务用 `understand-book mcp` + 个人连接配对 | 严格遵守授权范围；切勿在闭卷「练到会」期间替用户作答或伪造独立完成 |

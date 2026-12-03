@@ -146,6 +146,7 @@ fn teacher_corrections_host_checks_actual_reads_and_quotes_then_recalls_after_de
         run,
         vec![
             call("book.text", json!({"lid":"1.1"})),
+            call("tool.search", json!({"task":"tutor.step","required_capabilities":["memory_write"],"scope":"document","operation":"explain","effect_mode":"read_only","max_results":3})),
             call("tutor.step", request),
             answer("刚才的算法有误。等路程时须先分别求用时再相加，10和30对应的全程平均速度是15。"),
         ],

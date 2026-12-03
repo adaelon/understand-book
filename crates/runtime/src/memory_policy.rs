@@ -915,7 +915,7 @@ fn hint_candidates(
     hints
         .iter()
         .map(|hint| {
-            policy_candidate(PolicyCandidateInput {
+            let mut candidate = policy_candidate(PolicyCandidateInput {
                 namespace: &format!("{policy_id}_hint"),
                 book_id,
                 key: &format!("{}:{}", reading_hint_kind_name(hint.kind), hint.hint_id),
@@ -927,7 +927,17 @@ fn hint_candidates(
                     profile_id: policy_id.into(),
                 },
                 updated_at: String::new(),
-            })
+            });
+            // Paper mode and stage are explicit choices kept in policy extensions.
+            // Other stated preferences already have an original profile fact.
+            let label = match hint.kind {
+                ReadingHintKind::PaperMode => Some("paper reading mode"),
+                ReadingHintKind::PaperStage => Some("paper reading stage"),
+                _ => None,
+            };
+            candidate.reader_note = label.and_then(|label| serde_json::from_str::<String>(&hint.value).ok()
+                .map(|value| format!("Reader's selected {label}: {value}")));
+            candidate
         })
         .collect()
 }
@@ -977,6 +987,7 @@ fn policy_candidate(input: PolicyCandidateInput<'_>) -> SnapshotCandidate {
         key: input.key.into(),
         value: input.value,
         updated_at: input.updated_at,
+        reader_note: None,
     }
 }
 
@@ -1020,6 +1031,7 @@ fn neutral_candidate(
         key: key.into(),
         value,
         updated_at,
+        reader_note: None,
     }
 }
 

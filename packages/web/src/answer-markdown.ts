@@ -1,5 +1,5 @@
 import { t as uiText } from './i18n';
-import type { AgentAnswerPart, OuterOutcome } from './api';
+import type { AgentAnswerPart } from './api';
 import type { AgentAnswerSource } from './generated/AgentAnswerSource';
 import { renderMarkdown } from './md';
 import { sourceChipLabel } from './source-chip.js';
@@ -43,9 +43,21 @@ function draftMarkdownBlocks(html: string): string[] {
   });
 }
 
-const SOURCE_PLACEHOLDER = /\uE000UB_SOURCE_(\d+)\uE001/g;
-const SOURCE_AFTER_TABLE_ROW = /^(\s*\|.*\|)[ \t]*(\uE000UB_SOURCE_\d+\uE001(?:[ \t]*\uE000UB_SOURCE_\d+\uE001)*)[ \t]*$/;
-const SOURCE_ONLY_LINE = /^[ \t]*(\uE000UB_SOURCE_\d+\uE001(?:[ \t]*\uE000UB_SOURCE_\d+\uE001)*)[ \t]*$/;
+// Markdown emphasis can close against punctuation, including the edge of a citation.
+const INLINE_PLACEHOLDER = /⟦\uE000UB_(?:SOURCE|MUSIC)_(\d+)\uE001⟧/g;
+function markerRun(kind: string): string {
+  const marker = String.raw`⟦\uE000UB_${kind}_\d+\uE001⟧`;
+  return `${marker}(?:[ \t]*${marker})*`;
+}
+const SOURCE_RUN = markerRun('SOURCE');
+const BETWEEN_CITATIONS = /(⟦\uE000UB_SOURCE_\d+\uE001⟧)[ \t]*[,，、;；][ \t]*(?=⟦\uE000UB_SOURCE_\d+\uE001⟧)/g;
+const SUPERSCRIPT_SOURCES = new RegExp(`<sup>[ \t]*(${SOURCE_RUN})[ \t]*</sup>`, 'gi');
+const PARENTHESIZED_SOURCES = new RegExp(`[（(][ \t]*(${SOURCE_RUN})[ \t]*[）)]`, 'g');
+const SOURCES_BEFORE_PUNCTUATION = new RegExp(`[ \t]*(${SOURCE_RUN})[ \t]*(?=[。，、；：！？,.;:!?])`, 'g');
+const TABLE_MARKERS = markerRun('(?:SOURCE|MUSIC)');
+const SOURCE_AFTER_TABLE_ROW = new RegExp(String.raw`^(\s*\|.*\|)[ \t]*(${TABLE_MARKERS})[ \t]*$`);
+const TABLE_MARKER_LINE = new RegExp(String.raw`^[ \t]*(${TABLE_MARKERS})[ \t]*$`);
+const CITATIONS_ONLY = new RegExp(`^${SOURCE_RUN}$`);
 
 function placeTableSourcesInCells(markdown: string): string {
   const lines = markdown.split(/\r?\n/);
@@ -56,7 +68,7 @@ function placeTableSourcesInCells(markdown: string): string {
       lines[index] = putInLastCell(trailing[1], trailing[2]);
       continue;
     }
-    const standalone = lines[index].match(SOURCE_ONLY_LINE);
+    const standalone = lines[index].match(TABLE_MARKER_LINE);
     if (standalone && index > 0 && /^\s*\|.*\|\s*$/.test(lines[index - 1])) {
       lines[index - 1] = putInLastCell(lines[index - 1], standalone[1]);
       lines.splice(index, 1);
@@ -66,11 +78,40 @@ function placeTableSourcesInCells(markdown: string): string {
   return lines.join("\n");
 }
 
-function inlineSourceButton(part: Extract<AgentAnswerPart, { kind: "sources" }>, index: number, sources: NonNullable<OuterOutcome["answer_view"]>["sources"], draft: boolean, canOpen: boolean): HTMLButtonElement {
+/** Resolve the button's part indices against this turn's delivered bindings, in reading order. */
+export function answerSourceIds(parts: AgentAnswerPart[], indices: string): string[] {
+  const ids = new Set<string>();
+  for (const index of indices.split(' ')) {
+    const part = parts[Number(index)];
+    if (part?.kind === 'sources') {
+      for (const id of part.source_ref_ids) ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
+/** Saved book sources without an in-text citation have no paragraph attribution. */
+export function unplacedAnswerSourceIds(parts: AgentAnswerPart[], sources: AgentAnswerSource[]): string[] {
+  if (!sources.length || !parts.some(part => part.kind === 'markdown' && part.text.trim())) return [];
+  const remaining = new Set(sources.map(source => source.source_ref_id));
+  for (const part of parts) {
+    if (part.kind === 'sources') {
+      for (const id of part.source_ref_ids) remaining.delete(id);
+    } else if (part.kind === 'music_example') {
+      if (part.example.source_ref_id) remaining.delete(part.example.source_ref_id);
+    } else if (part.kind !== 'markdown') {
+      // Presentations and teaching activities own their own references.
+      return [];
+    }
+  }
+  return [...remaining];
+}
+
+function inlineSourceButton(indices: string, refs: string[], sources: AgentAnswerSource[], draft: boolean, canOpen: boolean): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = draft ? "agent-source-button draft-source" : "agent-source-button";
-  button.dataset.answerSourceIndex = String(index);
+  button.dataset.answerSourceIndices = indices;
   button.setAttribute('data-reader-selection-ignore', '');
   button.disabled = !draft && !canOpen;
   if (!draft) {
@@ -90,9 +131,9 @@ function inlineSourceButton(part: Extract<AgentAnswerPart, { kind: "sources" }>,
     button.append(icon);
   }
   const label = document.createElement("span");
-  label.textContent = part.source_ref_ids.length === 1
-    ? sourceChipLabel(sources, part.source_ref_ids[0], uiText('来源不可用'))
-    : uiText('{0} 个来源', [part.source_ref_ids.length]);
+  label.textContent = refs.length === 1
+    ? sourceChipLabel(sources, refs[0], uiText('来源不可用'))
+    : uiText('{0} 个来源', [refs.length]);
   button.append(label);
   return button;
 }
@@ -128,7 +169,14 @@ function inlineMusicExample(example: import('./generated/MusicExample').MusicExa
   return group;
 }
 
-export function answerDisplayParts(parts: AgentAnswerPart[], sources: NonNullable<OuterOutcome["answer_view"]>["sources"], draft = false, canOpen = true, render: (source: string) => string = renderMarkdown): AnswerDisplayPart[] {
+interface AnswerDisplayOptions {
+  draft?: boolean;
+  canOpen?: boolean;
+  render?: (source: string, options: { answer: true }) => string;
+  sourcePlacement?: 'block-end' | 'inline';
+}
+
+export function answerDisplayParts(parts: AgentAnswerPart[], sources: AgentAnswerSource[], { draft = false, canOpen = true, render = renderMarkdown, sourcePlacement = 'block-end' }: AnswerDisplayOptions = {}): AnswerDisplayPart[] {
   const display: AnswerDisplayPart[] = [];
   let markdown = "";
   let markdownParts: string[] = [];
@@ -137,34 +185,63 @@ export function answerDisplayParts(parts: AgentAnswerPart[], sources: NonNullabl
   const flush = () => {
     if (!markdown) return;
     if (inlineSources.size === 0) {
-      display.push({ kind: "html", html: render(markdown), markdown: markdownParts, sourcePartIndices });
+      display.push({ kind: "html", html: render(markdown, { answer: true }), markdown: markdownParts, sourcePartIndices });
       markdown = "";
       markdownParts = [];
       sourcePartIndices = [];
       return;
     }
     const template = document.createElement("template");
-    template.innerHTML = render(placeTableSourcesInCells(markdown));
+    const text = sourcePlacement === 'block-end' ? markdown
+      .replace(BETWEEN_CITATIONS, '$1')
+      .replace(SUPERSCRIPT_SOURCES, '$1')
+      .replace(PARENTHESIZED_SOURCES, '$1')
+      .replace(SOURCES_BEFORE_PUNCTUATION, '$1') : markdown;
+    template.innerHTML = render(placeTableSourcesInCells(text), { answer: true });
+    const groupedSources = new Map<Element, number[]>();
+    const buttonFor = (indices: string) => inlineSourceButton(indices, answerSourceIds(parts, indices), sources, draft, canOpen);
     const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
     const textNodes: Text[] = [];
     while (walker.nextNode()) textNodes.push(walker.currentNode as Text);
     for (const node of textNodes) {
       const content = node.textContent ?? "";
-      SOURCE_PLACEHOLDER.lastIndex = 0;
-      if (!SOURCE_PLACEHOLDER.test(content)) continue;
-      SOURCE_PLACEHOLDER.lastIndex = 0;
+      if (!content.includes('\uE000UB_')) continue;
+      let block = sourcePlacement === 'block-end' ? node.parentElement?.closest('p,li,td,th,h1,h2,h3,h4,h5,h6') : null;
+      if (block && CITATIONS_ONLY.test(content.trim())) {
+        // Sources sometimes arrive on a line or in a paragraph of their own.
+        const previous = block.previousElementSibling;
+        if (block.tagName === 'P' && block.firstChild === node && !node.nextSibling && previous?.tagName === 'P') {
+          block.remove();
+          block = previous;
+        } else if (node.previousSibling?.nodeName === 'BR') {
+          node.previousSibling.remove();
+        }
+      }
       const replacement = document.createDocumentFragment();
       let cursor = 0;
-      for (const match of content.matchAll(SOURCE_PLACEHOLDER)) {
+      for (const match of content.matchAll(INLINE_PLACEHOLDER)) {
         const index = Number(match[1]);
         const source = inlineSources.get(index);
         if (!source) continue;
         replacement.append(document.createTextNode(content.slice(cursor, match.index)));
-        replacement.append(source.kind === "music_example" ? inlineMusicExample(source.example, index, draft) : inlineSourceButton(source, index, sources, draft, canOpen));
+        if (source.kind === 'music_example') {
+          replacement.append(inlineMusicExample(source.example, index, draft));
+        } else if (block) {
+          const indices = groupedSources.get(block);
+          if (indices) indices.push(index);
+          else groupedSources.set(block, [index]);
+        } else {
+          replacement.append(buttonFor(String(index)));
+        }
         cursor = match.index + match[0].length;
       }
       replacement.append(document.createTextNode(content.slice(cursor)));
       node.replaceWith(replacement);
+    }
+    for (const [block, indices] of groupedSources) {
+      // A tight list item's own text ends before its nested list.
+      const nested = block.tagName === 'LI' ? block.querySelector(':scope > ul, :scope > ol') : null;
+      block.insertBefore(buttonFor(indices.join(' ')), nested);
     }
     display.push({ kind: "html", html: template.innerHTML, markdown: markdownParts, sourcePartIndices });
     markdown = "";
@@ -181,13 +258,13 @@ export function answerDisplayParts(parts: AgentAnswerPart[], sources: NonNullabl
     }
     else if (part.kind === "socratic_question") {
       flush();
-      display.push({ kind: "html", html: render(part.text), markdown: [part.text], sourcePartIndices: [index], socratic: true });
+      display.push({ kind: "html", html: render(part.text, { answer: true }), markdown: [part.text], sourcePartIndices: [index], socratic: true });
     }
     else if (part.kind === "sources") {
-      markdown += `\uE000UB_SOURCE_${index}\uE001`;
+      markdown += `⟦\uE000UB_SOURCE_${index}\uE001⟧`;
       inlineSources.set(index, part);
     } else if (part.kind === "music_example") {
-      markdown += `\uE000UB_SOURCE_${index}\uE001`;
+      markdown += `⟦\uE000UB_MUSIC_${index}\uE001⟧`;
       markdownParts.push(part.example.label);
       sourcePartIndices.push(null);
       inlineSources.set(index, part);

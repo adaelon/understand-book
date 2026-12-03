@@ -8,7 +8,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-pub(crate) mod acp;
 mod commands;
 mod schema;
 #[cfg(test)]
@@ -380,7 +379,7 @@ fn handle(state: &mut AppState, req: Req<'_>) -> Result<Value> {
                     }
                 }
             }
-            commands::call(state, &grant, &root, name, args, limited, req.now, None)
+            commands::call(state, &grant, &root, name, args, limited, req.now)
         }
         _ => Err(invalid("个人连接的请求方法或路径无效")),
     }
@@ -502,61 +501,4 @@ fn navigation_result(root: &Path, id: &str) -> Result<Value> {
         .filter(|t| t["id"] == id)
         .ok_or_else(|| invalid("导航请求已被替换或关闭"))?;
     Ok(json!({"id":id,"displayed":ticket["displayed"]}))
-}
-
-pub(crate) fn current_navigation_result(state: &AppState, id: &str) -> Result<Value> {
-    navigation_result(dir(state)?, id)
-}
-
-fn current_grant(state: &AppState) -> Grant {
-    let scene = &state.workspace;
-    Grant {
-        token: String::new(),
-        books: vec![Material {
-            book_id: scene.book.base.book_id.clone(),
-            title: scene.book.base.book_id.clone(),
-            dir: scene.book_dir.clone(),
-        }],
-        write: true,
-        navigate: true,
-        manage: false,
-        workspace_id: scene.learning_workspace_id.clone(),
-        paper_imports: BTreeMap::new(),
-    }
-}
-
-/// The active local ACP turn can explicitly request navigation in its frozen book.
-/// The caller validates the active run before entering; the window acknowledges rendering separately.
-pub(crate) fn request_current_navigation(
-    state: &AppState,
-    sources: &[(String, Option<memory::TextRange>)],
-) -> Result<Value> {
-    let root = dir(state)?;
-    if closed(state)? {
-        return Err(denied("请先离开闭卷现场再查看原文"));
-    }
-    if !(1..=2).contains(&sources.len()) {
-        return Err(invalid("请选择一处或两处原文"));
-    }
-    let scene = &state.workspace;
-    let id = &scene.book.base.book_id;
-    let grant = current_grant(state);
-    let refs: Vec<_> = sources
-        .iter()
-        .map(|(lid, range)| {
-            json!(PassageRef {
-                book_id: id.clone(),
-                source_revision: scene.book.source_fingerprint().into(),
-                lid: lid.clone(),
-                range: range.clone()
-            })
-        })
-        .collect();
-    commands::request_navigation(
-        state,
-        &grant,
-        root,
-        &json!({"source_ref":refs[0],"other_source_ref":refs.get(1)}),
-        refs.len() == 2,
-    )
 }

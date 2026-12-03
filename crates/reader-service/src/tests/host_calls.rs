@@ -45,7 +45,7 @@ pub fn run_precommitted_agent_chat(
     prepared: &crate::agent_run::PreparedAgentChat,
     context: &mut runtime::run_context::RunContext,
 ) -> Result<OuterOutcome, ToolError> {
-    crate::run_precommitted_agent_chat(port, adapter, prepared, context)
+    crate::run_precommitted_agent_chat(port, adapter, prepared, context, None)
 }
 
 pub fn source_manifest_value(book_dir: &Path) -> Result<serde_json::Value, ToolError> {

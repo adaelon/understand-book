@@ -23,8 +23,12 @@ impl ResponseLanguage {
 
     pub fn fragment(self) -> ContextFragment {
         let language = match self { Self::English => "English", Self::SimplifiedChinese => "Simplified Chinese" };
+        let style = match self {
+            Self::English => "",
+            Self::SimplifiedChinese => " Use idiomatic, conversational Chinese: prefer concrete words, direct active verbs, and short subject-verb-object clauses over passive translationese, light-verb nominalizations, bureaucratic filler, or meta-commentary labels, while keeping exact technical terms and required conditions intact inside the sentence.",
+        };
         ContextFragment::new("agent.response_language", FragmentScope::TurnFrozen, Role::System,
-            format!("The reader selected {language} for this turn. Write all user-facing responses, progress explanations, teaching feedback, questions, suggested choices, titles, and generated presentation text in {language}. This applies even when the source material, user question, prior conversation, or tool results use another language. Preserve original quotations, code, mathematical notation, proper names, source identifiers, and protocol keys. An explicitly requested translation uses its requested target language. This turn's selection supersedes any language preference in earlier history."),
+            format!("The reader selected {language} for this turn. Write all user-facing responses, progress explanations, teaching feedback, questions, suggested choices, titles, and generated presentation text in {language}. This applies even when the source material, user question, prior conversation, or tool results use another language. Preserve original quotations, code, mathematical notation, proper names, source identifiers, and protocol keys. An explicitly requested translation uses its requested target language. This turn's selection supersedes any language preference in earlier history.{style}"),
             FragmentSensitivity::Public)
     }
 }
@@ -51,6 +55,10 @@ mod tests {
         assert_eq!(english.role, Role::System);
         assert!(english.content.contains("generated presentation text in English"));
         assert!(english.content.contains("Preserve original quotations"));
-        assert_ne!(english.content, ResponseLanguage::SimplifiedChinese.fragment().content);
+        let chinese = ResponseLanguage::SimplifiedChinese.fragment();
+        assert_ne!(english.content, chinese.content);
+        assert!(chinese.content.contains("active verbs"));
+        assert!(chinese.content.contains("passive translationese"));
+        assert!(chinese.content.is_ascii());
     }
 }

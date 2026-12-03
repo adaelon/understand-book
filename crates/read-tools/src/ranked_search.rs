@@ -440,14 +440,22 @@ impl LexicalTextIndex {
         let average_length=lengths.iter().sum::<usize>() as f64 / lengths.len().max(1) as f64;
         Self{lengths,postings,average_length}
     }
-    pub fn search(&self,query:&str,limit:usize,allowed:impl Fn(usize)->bool)->Vec<(usize,f64)> {
-        let mut scores:HashMap<usize,f64>=HashMap::new();
-        for term in term_frequencies(query).keys() {
+    pub fn query_terms(query: &str) -> Vec<String> {
+        let mut terms = Vec::new();
+        for term in term_frequencies(query).into_keys() {
             // Personal expressions should not be recalled just because a long
             // Chinese question and an unrelated note share isolated characters.
             if query.trim().chars().count() > 1 && term.chars().count() == 1 && term.chars().next().is_some_and(is_cjk) { continue; }
             if matches!(term.as_str(), "我的" | "你的" | "自己" | "一个" | "一些" | "这个" | "那个" | "可以" | "什么" | "怎么" | "一下" | "请问") { continue; }
-            let Some(postings)=self.postings.get(term) else {continue;};
+            terms.push(term);
+        }
+        terms
+    }
+
+    pub fn search(&self,query:&str,limit:usize,allowed:impl Fn(usize)->bool)->Vec<(usize,f64)> {
+        let mut scores:HashMap<usize,f64>=HashMap::new();
+        for term in Self::query_terms(query) {
+            let Some(postings)=self.postings.get(&term) else {continue;};
             let idf=(1.0+(self.lengths.len() as f64-postings.len() as f64+0.5)/(postings.len() as f64+0.5)).ln();
             let weight=if term.chars().count()==1 && term.chars().next().is_some_and(is_cjk){0.15}else{1.0};
             for &(index,frequency) in postings {

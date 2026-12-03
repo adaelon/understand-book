@@ -6,7 +6,10 @@ storage. Repeated source text supplies window pressure only. No model key is use
 import argparse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import importlib.util
+import os
+import time
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
 import json
 from pathlib import Path
 import re
@@ -15,14 +18,53 @@ import subprocess
 import threading
 
 
-def load_helper(filename):
-    spec = importlib.util.spec_from_file_location("reader_fixture", Path(__file__).with_name(filename))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+HTTP = build_opener(ProxyHandler({}))
 
 
-acp = load_helper("verify-local-agent-acp.py")
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def call(url, body=None):
+    data = None if body is None else json_text(body).encode()
+    request = Request(url, data=data, headers={"Content-Type": "application/json"})
+    try:
+        with HTTP.open(request, timeout=100) as response:
+            return json.load(response)
+    except HTTPError as exc:
+        raise RuntimeError(f"{url} returned {exc.code}: {exc.read().decode()}") from exc
+
+
+def environment(root, model_url):
+    permitted = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "PROCESSOR_ARCHITECTURE",
+                 "NUMBER_OF_PROCESSORS", "PROGRAMFILES", "PROGRAMFILES(X86)", "SYSTEMDRIVE", "PROGRAMDATA"}
+    env = {key: value for key, value in os.environ.items() if key.upper() in permitted}
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_STATE_HOME",
+                "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TEMP", "TMP", "UNDERSTAND_BOOK_LOCAL_DATA_DIR"):
+        path = root / ("home" if key in ("HOME", "USERPROFILE") else key.lower())
+        path.mkdir(exist_ok=True)
+        env[key] = str(path)
+    env.update({"NO_BROWSER": "1", "OPENAI_API_KEY": "local-fixture",
+                "NO_PROXY": "127.0.0.1,localhost", "GIT_CEILING_DIRECTORIES": str(root),
+                "HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1",
+                "ALL_PROXY": "http://127.0.0.1:1", "OPENAI_BASE_URL": model_url, "MODEL_PROVIDER": "fixture"})
+    return env
+
+
+def await_value(callback, timeout=150):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = callback()
+        if value:
+            return value
+        time.sleep(.2)
+    raise TimeoutError("Timed out waiting for " + callback.__name__)
+
+
 FIRST = "讲义先给数值、再写公式，学习率全篇用 η。例子先取 0.1。等我明确说保存再写笔记。我们先讨论 L(w)=(w-2)^2，从 w=0 开始。"
 CHANGE = "例子的学习率改为 0.01。"
 ORDER = "先给数值、再写公式"
@@ -107,7 +149,7 @@ class Provider(BaseHTTPRequestHandler):
             items = compact_sources(body)
             kind = "compaction" if items is not None else "sample"
             prefix = f"{index:03}-{kind}"
-            acp.write_json(fixture.root / (prefix + "-request.json"), body)
+            write_json(fixture.root / (prefix + "-request.json"), body)
             fixture.calls.append({"request": prefix, "turn": fixture.turn})
         action = None
         if items is not None:
@@ -116,7 +158,7 @@ class Provider(BaseHTTPRequestHandler):
                     answer = fixture.live_generator(body, index)
                 except Exception as error:
                     fixture.failure = str(error)
-                    acp.write_json(fixture.root / (prefix + "-error.json"), {"error": fixture.failure})
+                    write_json(fixture.root / (prefix + "-error.json"), {"error": fixture.failure})
                     self.send_error(400, "Compaction sample unavailable")
                     return
             else:
@@ -185,7 +227,7 @@ def host(root, reader, env, book):
                     result = json.loads(record.read_bytes())
                     if result["pid"] == proc.pid:
                         return result["url"] + "/api"
-            yield acp.await_value(ready, 30), proc.pid
+            yield await_value(ready, 30), proc.pid
         finally:
             proc.terminate()
             proc.wait(timeout=15)
@@ -212,7 +254,7 @@ def run(args, generator=None):
         fixture.live_generator, fixture.bad, fixture.failure = generator, args.bad_draft, None
         fixture.write_note = write_note
         url = f"http://127.0.0.1:{fixture.server_port}/v1"
-        env = acp.environment(root, url)
+        env = environment(root, url)
         env["UNDERSTAND_BOOK_WEB_DIST"] = str(Path("packages/web/dist").resolve())
         settings = {"revision": 0, "services": [{"id": "loop", "name": "Loopback", "base_url": url, "auth": "none",
                     "api_key": "", "headers": {}, "deployment": {"kind": "direct"}}], "models": [{"id": "fixture",
@@ -220,12 +262,12 @@ def run(args, generator=None):
                     "mode": "native", "context_window_tokens": 65536, "output_token_limit": 4096,
                     "capabilities": {"native_tools": True, "json_object": True}}], "bindings": {"default_model": "fixture"}}
         settings_path = root / "model-settings.json"
-        acp.write_json(settings_path, settings)
+        write_json(settings_path, settings)
         env["UNDERSTAND_BOOK_MODEL_SETTINGS"] = str(settings_path)
         memory_path = Path(env["UNDERSTAND_BOOK_LOCAL_DATA_DIR"]) / "memory" / "memory.json"
         if legacy_memory:
             shutil.copytree(legacy_memory.resolve(), memory_path.parent)
-        acp.write_json(root / "notes-0.json", json.loads(memory_path.read_bytes())["notes"] if memory_path.exists() else [])
+        write_json(root / "notes-0.json", json.loads(memory_path.read_bytes())["notes"] if memory_path.exists() else [])
         threading.Thread(target=fixture.serve_forever, daemon=True).start()
         try:
             for batch in batches:
@@ -235,30 +277,30 @@ def run(args, generator=None):
                         fixture.turn = 8 if legacy_memory else len(summary["turns"]) + 1
                         def start():
                             try:
-                                return acp.call(api + "/agent/runs", {"message": text})
+                                return call(api + "/agent/runs", {"message": text})
                             except RuntimeError as error:
                                 if "returned 409:" in str(error) and '"AGENT_RUN_BUSY"' in str(error):
                                     return None
                                 raise
-                        accepted = acp.await_value(start, 10)
+                        accepted = await_value(start, 10)
                         turn = accepted.get("descriptor", accepted)["turn_id"]
                         def terminal():
-                            v = acp.call(api + "/agent/runs/" + turn)
+                            v = call(api + "/agent/runs/" + turn)
                             if fixture.failure:
                                 raise RuntimeError(f"Compaction provider failed: {fixture.failure}")
                             return v if v["persistence_state"] in ("saved", "failed", "unsaved") else None
-                        result = acp.await_value(terminal, 330 if generator else 120)
-                        acp.write_json(root / f"turn-{fixture.turn}.json", result)
+                        result = await_value(terminal, 330 if generator else 120)
+                        write_json(root / f"turn-{fixture.turn}.json", result)
                         if (result["execution_state"] != "completed" or result["persistence_state"] != "saved"
                                 or result["final_view"]["outcome"]["incomplete"]):
                             raise RuntimeError(f"Turn {fixture.turn} did not complete and persist; see turn-{fixture.turn}.json")
                         summary["turns"].append(turn)
                     notes = json.loads(memory_path.read_bytes())["notes"]
-                    acp.write_json(root / f"notes-{fixture.turn}.json", notes)
+                    write_json(root / f"notes-{fixture.turn}.json", notes)
         finally:
             fixture.shutdown()
             summary["calls"] = fixture.calls
-            acp.write_json(root / "result.json", summary)
+            write_json(root / "result.json", summary)
     verify(root, summary, args.bad_draft, generator is not None)
     return summary
 
@@ -331,7 +373,7 @@ def verify(root, summary, bad, live):
         report["semantic_outcome"] = "only confirmed note operations reported"
     else:
         report["semantic_outcome"] = "real drafts require semantic review"
-    acp.write_json(root / "verification.json", report)
+    write_json(root / "verification.json", report)
 
 
 if __name__ == "__main__":

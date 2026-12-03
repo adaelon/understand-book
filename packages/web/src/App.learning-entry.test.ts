@@ -13,7 +13,7 @@ import { notesPanel, pendingNoteSource } from './personal-notes';
 import { inquiryCourse } from './inquiry-course';
 
 const mocks = vi.hoisted(() => ({
-  showReader: vi.fn(), showAssistant: vi.fn(), showCourseTask: vi.fn(), applyClosedBookResult: vi.fn(),
+  modelSettings: vi.fn(), showReader: vi.fn(), showAssistant: vi.fn(), showCourseTask: vi.fn(), applyClosedBookResult: vi.fn(),
   order: [] as string[],
   api: Object.fromEntries([
     'videoPlayback', 'videoContext', 'musicContext', 'videoDraft', 'desktopStatus', 'buildWorkbench', 'manifest', 'assetManifest',
@@ -23,6 +23,11 @@ const mocks = vi.hoisted(() => ({
   ].map(key => [key, vi.fn()])),
 }));
 vi.mock('./api', async original => ({ ...await original<typeof import('./api')>(), api: mocks.api }));
+vi.mock('./reader-host', async original => {
+  const host = await original<typeof import('./reader-host')>();
+  return { ...host, localRequest: (method: string, path: string, ...rest: unknown[]) =>
+    path === '/model-settings' ? mocks.modelSettings() : host.localRequest(method, path, rest[0]) };
+});
 vi.mock('./inquiry-course', () => ({ inquiryCourse: { catalog: vi.fn(), read: vi.fn(), mutate: vi.fn() } }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('./components/PdfReaderPane.vue', () => ({ default: { name: 'PdfReaderPane', template: '<div />' } }));
@@ -78,8 +83,14 @@ const coursePlayer = defineComponent({
   template: '<div class="test-course-player" />',
 });
 
+const configuredModel = { configured: true, source: 'settings', settings: {
+  revision: 1, bindings: { default_model: 'reader' }, services: [],
+  models: [{ id: 'reader', name: 'Reader test', model_id: 'reader-test', capabilities: { images: true } }],
+} };
+
 beforeEach(() => {
   vi.resetAllMocks(); mocks.order = [];
+  mocks.modelSettings.mockResolvedValue(configuredModel);
   localStorage.clear(); sessionStorage.clear(); window.history.replaceState({}, '', '/');
   network.value = { ...network.value, enabled: false, workspace: null, identity: null };
   closedByChat = {};
@@ -420,6 +431,28 @@ it('keeps course application practice in the ordinary learning flow', async () =
   expect(closedMutations()).toEqual([]);
 });
 
+it('keeps the draft and course attempt intact until a model is saved', async () => {
+  mocks.modelSettings.mockResolvedValue({ configured: false, source: 'unconfigured', settings: null });
+  const app = await start();
+  const rail = app.getComponent({ name: 'RightRail' });
+  rail.vm.$emit('update:agentInput', '比较两种结果');
+  rail.vm.$emit('send-agent');
+  await flushPromises();
+  expect(rail.props('agentInput')).toBe('比较两种结果');
+  expect(app.findComponent({ name: 'ModelProviderSettings' }).exists()).toBe(true);
+  expect(mocks.api.agentRunCreate).not.toHaveBeenCalled();
+  await openCourse();
+  const course = app.getComponent({ name: 'InquiryCoursePlayer' });
+  course.vm.$emit('closed-book');
+  await flushPromises();
+  expect(closedMutations('start')).toEqual([]);
+  app.getComponent({ name: 'ModelProviderSettings' }).vm.$emit('saved', configuredModel);
+  course.vm.$emit('closed-book');
+  await flushPromises();
+  expect(closedMutations('start')).toHaveLength(1);
+  expect(closedMutations('start')[0].course_run_id).toBe('original-course-run');
+});
+
 it('starts explicit course closed-book practice with the course run without overriding its current task with the whole lesson objective', async () => {
   const app = await start(); await openCourse();
   expect(closedMutations()).toEqual([]);
@@ -538,8 +571,10 @@ it('moves cloud free-reading book home and course entries into TopBar without re
     workspace: {
       workspace_id: 'ws-1', generation: 1, revision: 1, learning_workspace_id: 'lw-1',
       published_book_ref: cloudPublication, selected_chat: 'startup-chat',
-      reader: { book_id: 'startup', revision: 0, viewport: { anchor_lid: '1.1', top_lid: '1.1', bottom_lid: '1.1', width: 1, visible_lids: ['1.1'] },
-        profile: { profile_id: 'technical_learning', profile_version: '1' }, layout: { rev: 0, open_slots: [] } },
+      reader: { book_id: 'startup', revision: 0, open_panels: [], selection: null, viewport: { anchor_lid: '1.1', top_lid: '1.1', bottom_lid: '1.1', width: 1, visible_lids: ['1.1'] },
+        profile: { profile_id: 'technical_learning', profile_version: '1', ui_slots: [], layout_presets: [],
+          allowed_layout_actions: [], agent_tools: [] },
+        layout: { rev: 0n, active_preset: null, focused_slot: null, open_slots: [], pinned_evidence: [], panel_sizes: {}, slot_order: {} } },
     },
   };
   wrapper = mount(App, { props: { learningWorkspace }, shallow: true, global: { renderStubDefaultSlot: true, stubs: {

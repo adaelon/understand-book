@@ -28,6 +28,24 @@ fn preview_contract_complete(receipts: &std::collections::HashSet<String>) -> bo
     missing_preview_environments(receipts).is_empty()
 }
 
+#[derive(Default, serde::Serialize)]
+pub struct CandidatePreviews {
+    environments: std::collections::HashSet<String>,
+    action_required: bool,
+    action_observed: bool,
+}
+
+impl CandidatePreviews {
+    fn ready(&self) -> bool {
+        preview_contract_complete(&self.environments) && (!self.action_required || self.action_observed)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tested_viewports() -> Self {
+        Self { environments: REQUIRED_PREVIEW_ENVIRONMENTS.iter().map(|(name, _)| name.to_string()).collect(), ..Self::default() }
+    }
+}
+
 fn plot_bytes(p: &crate::presentation_plot::PlotAsset) -> usize {
     p.svg.len() + p.png_base64.len() + p.code.len() + p.data.to_string().len()
 }
@@ -48,7 +66,7 @@ impl<P: AppStatePort> AuthorStorage for LocalStorage<'_, P> {
 pub struct AuthorSession<'a, H> {
     pub storage: &'a H,
     pub turn_ref: &'a AgentTurnRef,
-    pub previewed: &'a mut std::collections::HashMap<String, std::collections::HashSet<String>>,
+    pub previewed: &'a mut std::collections::HashMap<String, CandidatePreviews>,
     pub animations: &'a mut std::collections::HashMap<String, crate::presentation_animation::RenderedAnimation>,
     pub plots: &'a mut std::collections::HashMap<String, crate::presentation_plot::PlotAsset>,
     pub sandbox: Option<crate::presentation_sandbox::Execution<'a>>,
@@ -412,8 +430,12 @@ impl<H: AuthorStorage> AuthorSession<'_, H> {
                 for action in &actions {
                     action.scene_position().map_err(invalid)?;
                 }
-                let candidate = self.with_private(|state| {
-                    state.read_presentation_candidate(&self.turn_ref.session_id, &candidate_id)
+                let (candidate, action_required) = self.with_private(|state| {
+                    let candidate = state.read_presentation_candidate(&self.turn_ref.session_id, &candidate_id)?;
+                    let linked = state.user.agent_history.sessions.iter().find(|s| s.id == self.turn_ref.session_id)
+                        .and_then(|s| s.turns.iter().find(|t| t.turn_id == self.turn_ref.turn_id))
+                        .is_some_and(|t| t.domain.presentation_source_turn_id.is_some());
+                    Ok((candidate, linked))
                 })?;
                 if candidate.created_by_turn_id != self.turn_ref.turn_id {
                     return Err(invalid("Candidate belongs to a different run"));
@@ -456,20 +478,17 @@ impl<H: AuthorStorage> AuthorSession<'_, H> {
                 let clean = problems.is_empty() && !report.observations.is_empty();
                 let receipt = environment_name.clone();
                 if clean {
-                    self.previewed
-                        .entry(candidate_id.clone())
-                        .or_default()
-                        .insert(receipt.clone());
-                } else if let Some(receipts) = self.previewed.get_mut(&candidate_id) {
-                    receipts.remove(&receipt);
+                    let previews = self.previewed.entry(candidate_id.clone()).or_default();
+                    previews.action_required = action_required;
+                    previews.environments.insert(receipt.clone());
+                    previews.action_observed |= report.observations.iter().any(|o| o.action.is_some());
+                } else if let Some(previews) = self.previewed.get_mut(&candidate_id) {
+                    previews.environments.remove(&receipt);
                 }
-                let receipts = self
-                    .previewed
-                    .get(&candidate_id)
-                    .cloned()
-                    .unwrap_or_default();
-                let missing_environments = missing_preview_environments(&receipts);
-                let complete = clean && preview_contract_complete(&receipts);
+                let empty = CandidatePreviews { action_required, ..Default::default() };
+                let previews = self.previewed.get(&candidate_id).unwrap_or(&empty);
+                let missing_environments = missing_preview_environments(&previews.environments);
+                let complete = clean && previews.ready();
                 let status = if !clean {
                     "preview_failed"
                 } else if complete {
@@ -477,7 +496,8 @@ impl<H: AuthorStorage> AuthorSession<'_, H> {
                 } else {
                     "preview_environment_recorded"
                 };
-                let mut recorded_environments = receipts.into_iter().collect::<Vec<_>>();
+                let needs_action = previews.action_required && !previews.action_observed;
+                let mut recorded_environments = previews.environments.iter().cloned().collect::<Vec<_>>();
                 recorded_environments.sort();
                 for observation in &report.observations {
                     let scene = observation.scene.as_ref().map(|scene| format!(" Target scene: semantic step {}, transition {:.3}; actual: semantic step {}, transition {:.3}, paused {}.", scene.target.semantic_state, scene.target.transition_progress, scene.actual.semantic_state, scene.actual.transition_progress, !scene.actual.playing)).unwrap_or_default();
@@ -496,6 +516,9 @@ impl<H: AuthorStorage> AuthorSession<'_, H> {
                 if let Some(reading) = report.observations.last().and_then(|o| o.reading.as_ref()) {
                     result.body["reading"] = reading.clone();
                 }
+                if needs_action {
+                    result.body["next"] = json!("Rehearse the first action shown on this candidate's entry page, and inspect the resulting screenshot before delivery.");
+                }
                 if !clean {
                     result.body["error_code"] = json!("PRESENTATION_PREVIEW_FAILED");
                     result.body["category"] = json!("execution");
@@ -505,7 +528,7 @@ impl<H: AuthorStorage> AuthorSession<'_, H> {
                 let ready = self
                     .previewed
                     .get(&candidate_id)
-                    .is_some_and(preview_contract_complete);
+                    .is_some_and(CandidatePreviews::ready);
                 if !ready {
                     return Err(invalid(
                         "Preview this exact candidate successfully before delivery",
@@ -581,6 +604,10 @@ mod preview_contract_tests {
         assert!(!preview_contract_complete(&receipts));
         receipts.insert("desktop-content".to_string());
         assert!(preview_contract_complete(&receipts));
+        let mut production = CandidatePreviews { environments: receipts, action_required: true, action_observed: false };
+        assert!(!production.ready(), "saved viewports cannot stand in for rehearsing the first step");
+        production.action_observed = true;
+        assert!(production.ready());
     }
 
     #[test]

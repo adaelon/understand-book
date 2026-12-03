@@ -49,7 +49,7 @@ it('offers an explicit presentation page switch without sending or rewriting the
   expect(wrapper.emitted('update:presentationRequested')).toEqual([[true]]);
   expect(wrapper.emitted('send-agent')).toBeUndefined();
   expect(wrapper.emitted('update:agentInput')).toBeUndefined();
-  expect(wrapper.get('.presentation-request-hint').text()).toBe('本次回答制作演示页');
+  expect(wrapper.get('.presentation-request-hint').text()).toBe('先读讲解，再动手比较变化。演示页现场制作，需稍等。');
   await toggle.trigger('click');
   expect(toggle.attributes('aria-checked')).toBe('false');
   await wrapper.setProps({ sending: true });
@@ -947,12 +947,12 @@ function deferred<T>() {
 
 function sourceOutcome(stale = false) {
   return {
-    answer: "First claim. Next claim.",
+    answer: "First claim.\n\nNext claim.",
     answer_view: {
       parts: [
         { kind: "markdown" as const, text: "First claim." },
         { kind: "sources" as const, source_ref_ids: ["source_ref_a"] },
-        { kind: "markdown" as const, text: " Next claim." },
+        { kind: "markdown" as const, text: "\n\nNext claim." },
         { kind: "sources" as const, source_ref_ids: ["source_ref_a", "source_ref_b"] },
       ],
       sources: [
@@ -1131,6 +1131,30 @@ describe("RightRail agent sources", () => {
         { kind: "markdown" as const, text: " |\n| user | 身份 | 见下方说明 |" },
       ],
       sources: [
+  it.each([false, true])('opens selected book sources without attributing them to another paragraph (one cited: %s)', async cited => {
+    const outcome = sourceOutcome();
+    const { parts, sources } = outcome.answer_view;
+    outcome.answer_view.parts = [parts[0], ...(cited ? [parts[1]] : []), parts[2]];
+    const resolve = vi.spyOn(api, 'agentSourceResolve').mockImplementation(async (_turn, source_ref_id) => ({
+      source_ref_id, label: '正文', highlighted_quote: source_ref_id, context_before: '', context_after: '',
+      stale: false, can_open_in_reader: true,
+    }));
+    const turn = { turnId: 'answer', user: 'question', pending: false, outcome,
+      questionAnchorLid: null, questionQuote: null, questionSelection: null, effectLabels: [] };
+    const wrapper = mount(RightRail, { attachTo: document.body, props: { ...baseProps, renderMarkdown, chat: [turn] } });
+    try {
+      const answer = wrapper.get('.a-msg .ans-text');
+      expect(answer.findAll('.answer-markdown .agent-source-button')).toHaveLength(cited ? 1 : 0);
+      const button = answer.get('.answer-book-sources button');
+      expect(button.text()).toBe('查阅原文');
+      expect(button.element.closest('.answer-markdown')).toBeNull();
+      await button.trigger('click');
+      await flushPromises();
+      expect(resolve.mock.calls.map(([, id]) => id)).toEqual(sources.slice(cited ? 1 : 0).map(s => s.source_ref_id));
+      expect(document.body.querySelector('.agent-source-popup')).not.toBeNull();
+    } finally { wrapper.unmount(); }
+  });
+
         { source_ref_id: "source_ref_a", label: "正文 · Methods" },
         { source_ref_id: "source_ref_b", label: "正文 · Results" },
       ],
