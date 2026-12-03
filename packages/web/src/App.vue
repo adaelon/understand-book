@@ -600,8 +600,9 @@ const managedBuildEngine = localCapabilities()?.managedBuildEngine === true;
 const localBuildStatus = ref<{ available: boolean; path: string } | null>(null);
 const debugOpen = ref(false);
 const leftRailOpen = ref(true);
-const leftRailWidth = ref(240);
-const rightRailWidth = ref(384);
+const rightRailOpen = ref(true);
+const leftRailWidth = ref(208);
+const rightRailWidth = ref(340);
 const coursePlayer = ref<InstanceType<typeof InquiryCoursePlayer>>();
 const localCourseWorkspace = ref<LearningWorkspace | null>(null);
 const courseWorkspace = computed(() => recapProps.learningWorkspace ?? localCourseWorkspace.value);
@@ -609,7 +610,7 @@ const activeTrial = computed(() => recapProps.courseTrial?.bookId === buildWorkb
 const trialOpenError = ref('');
 const coursePublication = computed(() => network.value.workspace?.published_book_ref ?? (localCourseWorkspace.value && buildWorkbenchSnapshot.value ? { book_id: buildWorkbenchSnapshot.value.book_id, publication_id: 'local' } : undefined));
 const courseAvailable = ref(false), courseMode = ref(false);
-const showBookTools = computed(() => network.value.enabled && appSurface.value === 'reader' && !mediaMode.value && !courseMode.value && !trialOpenError.value);
+const showBookTools = computed(() => appSurface.value === 'reader' && !mediaMode.value && !courseMode.value && !trialOpenError.value);
 const courseBlocked = ref(false);
 const courseError = ref('');
 const courseSurface = ref<'course' | 'source' | 'experiment'>('course');
@@ -746,7 +747,7 @@ async function openCourse(target: { lessonId?: string; runId?: string; chatSessi
   signal?.throwIfAborted();
   if (readingRequested) throw new DOMException(uiText('已切换为阅读原文。'), 'AbortError');
   if (!courseMode.value) coursePreviousOutline = leftRailOpen.value;
-  courseMode.value = true; courseSurface.value = 'course'; leftRailOpen.value = false;
+  courseMode.value = true; courseSurface.value = 'course'; leftRailOpen.value = false; rightRailOpen.value = true;
   if (courseViewKey.value) sessionStorage.setItem(courseViewKey.value, 'course');
   agentFullscreen.value = false;
   openingCourse = true;
@@ -961,7 +962,8 @@ async function openReading(signal?:AbortSignal):Promise<void> {
 const workspaceStyle = computed(() => ({
   "--left-rail-width": leftRailOpen.value ? `${leftRailWidth.value}px` : "0px",
   "--left-resizer-width": leftRailOpen.value ? "6px" : "0px",
-  "--right-rail-width": courseMode.value ? `${Math.max(rightRailWidth.value, 420)}px` : `${rightRailWidth.value}px`,
+  "--right-rail-width": rightRailOpen.value ? (courseMode.value ? `${Math.max(rightRailWidth.value, 400)}px` : `${rightRailWidth.value}px`) : "0px",
+  "--right-resizer-width": rightRailOpen.value ? "6px" : "0px",
 }));
 
 function clampLayoutWidth(value: number, min: number, max: number): number {
@@ -969,12 +971,14 @@ function clampLayoutWidth(value: number, min: number, max: number): number {
 }
 function startResize(which: "left" | "right", event: MouseEvent) {
   if (window.innerWidth < 1024) return;
+  if (which === "left" && !leftRailOpen.value) return;
+  if (which === "right" && !rightRailOpen.value) return;
   event.preventDefault();
   const startX = event.clientX;
   const startWidth = which === "left" ? leftRailWidth.value : rightRailWidth.value;
   const onMove = (move: MouseEvent) => {
     const delta = move.clientX - startX;
-    if (which === "left") leftRailWidth.value = clampLayoutWidth(startWidth + delta, 180, 420);
+    if (which === "left") leftRailWidth.value = clampLayoutWidth(startWidth + delta, 168, 420);
     else rightRailWidth.value = clampLayoutWidth(startWidth - delta, 280, 560);
   };
   const onUp = () => {
@@ -1937,12 +1941,12 @@ function loadOutlineTitles(manifest: import('./api').Manifest) {
   titleByLid.value = new Map(manifest.tree
     .filter(node => node.children.length > 0 || node.kind === "chapter" || node.kind === "section")
     .map(node => [node.lid, outlineTitle(node.title ?? "", uiText('正文'))]));
+  rawOutline.value = manifest.raw_outline;
+  showRawOutline.value = false;
   outlineItems.value = readerOutline(manifest, uiText('正文'));
 }
 function isAsset(seg: Segment): boolean {
   return seg.kind === "code" || seg.kind === "table" || seg.kind === "image" || seg.kind === "formula";
-  rawOutline.value = manifest.raw_outline;
-  showRawOutline.value = false;
 }
 function imageMeta(text: string): { alt: string; src: string } | null {
   const m = text.trim().match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
@@ -2816,11 +2820,11 @@ async function init() {
       if (error instanceof ApiError && error.status === 404) return null;
       throw error;
     });
+    if (!network.value.enabled) void loadReaderModel();
     desktopHost.value = Boolean(desktop?.desktop_host);
     readerOnly.value = Boolean(desktop?.reader_only);
     localAgentHost.value = desktopHost.value && !readerOnly.value && !network.value.enabled;
     desktopLibraryRoot.value = desktop?.library_root ?? "";
-    if (!network.value.enabled) void loadReaderModel();
     desktopLibraryAvailable.value = desktop?.library_root_available ?? true;
     desktopNeedsBook.value = Boolean(desktop && !desktop.active_book);
     activeBookDir.value = desktop?.book_dir ?? null;
@@ -3020,17 +3024,13 @@ function closeDesktopSettings() {
 }
 
 const desktopModelSettingsClient: ModelSettingsClient = {
+  probeMagpie: input => localRequest('POST', '/model-settings/magpie', input),
   listModels: (service, api_protocol) => localRequest('POST', '/model-settings/catalog', { service, api_protocol }),
   load: () => nativeSettings ? invokeDesktop("desktop_model_settings") : localRequest('GET', '/model-settings'),
   save: input => nativeSettings ? invokeDesktop("save_desktop_model_settings", { input }) : localRequest('POST', '/model-settings', input),
   test: (modelConfigId, input) => nativeSettings ? invokeDesktop("test_desktop_model", { modelConfigId, input }) : localRequest('POST', '/model-settings/test', { model_config_id: modelConfigId, input }),
-  probeMagpie: input => localRequest('POST', '/model-settings/magpie', input),
 };
 
-async function chooseDesktopLibraryDirectory() {
-  desktopLibraryChanging.value = true;
-  desktopLibraryError.value = "";
-  try {
 const readerModelStatus = ref<ModelSettingsStatus | null>(null);
 const readerModelError = ref('');
 const readerModel = computed(() => {
@@ -3070,6 +3070,10 @@ function showSettingsDialog(element: unknown) {
   if (element instanceof HTMLDialogElement && !element.open) element.showModal();
 }
 
+async function chooseDesktopLibraryDirectory() {
+  desktopLibraryChanging.value = true;
+  desktopLibraryError.value = "";
+  try {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const selected = await open({
       directory: true,
@@ -3435,11 +3439,11 @@ function openSourcePreview(target: SourceFocus, origin: 'reader' | 'notes' = 're
       previous_lid: start > 0 ? page[0]?.lid ?? null : null,
       next_lid: end < order.length ? page.at(-1)?.lid ?? null : null,
       outline: include_outline ? outlineItems.value : undefined,
+      raw_outline: include_outline ? rawOutline.value : undefined,
       segments: page.map(segment => {
         const range = ranges?.get(segment.lid);
         const offset = focus.ranges ? 0 : displayText(segment).offset;
         return { lid: segment.lid, text: segment.text, kind: segment.kind, start: sourceStartByLid.value.get(segment.lid),
-      raw_outline: include_outline ? rawOutline.value : undefined,
           highlights: range ? [{ start: range[0] + offset, end: range[1] + offset }] : [] };
       }),
     };
@@ -4022,12 +4026,12 @@ function clearAskDraft() {
 
 // ── agent 对话区(外层 E agent 主入口)`[ADR-0030]` ──
 interface ChatTurn {
+  presentationSourceTurnId?: string;
+  canMakePresentation?: boolean;
   canExplainBack?: boolean;
   teachBack?: TeachBackAttempt;
   localAgentName?: string;
   localAgentId?: string;
-  presentationSourceTurnId?: string;
-  canMakePresentation?: boolean;
   noteReferences?: import("./generated/NoteRef").NoteRef[];
   boardFollowUp?: BoardFollowUp | null;
   boardDelivery?: BoardDelivery | null;
@@ -4170,22 +4174,22 @@ async function deliverClosedBookMessage(text: string) {
 }
 async function sendClosedBook(text: string) {
   if (sending.value || closedBusy.value || !closedBook.value) return;
+  if (!readerModelReady() && !await ensureReaderModel()) return;
   if(hasPendingClosedBookMutation())return;
   closedError.value=''; closedFailedRequest.value=''; closedBusy.value=true;
   try {
     await mutateClosedBook('draft',{},text);
-  if (!readerModelReady() && !await ensureReaderModel()) return;
     await deliverClosedBookMessage(text);
   } catch(error) { closedError.value=errorMessage(error); closedFailedRequest.value=text; }
   finally { closedBusy.value=false; }
 }
 async function startClosedBook(answerTurnId?: string) {
   if (sending.value || closedBusy.value || !activeChatSessionId.value) return;
+  if (!readerModelReady() && !await ensureReaderModel()) return;
   if(hasPendingClosedBookMutation())return;
   tutorPanelOpen.value=false; closedError.value=''; closedBusy.value=true;
   try {
     const saved=closedBook.value;
-  if (!readerModelReady() && !await ensureReaderModel()) return;
     const sameOwner=saved && (courseMode.value ? saved.course && saved.owner_id===courseLesson.value?.progress.run_id
       && saved.course_origin?.round_index===courseLesson.value?.round_index && saved.course_origin?.stage===courseLesson.value?.progress.stage
       : !saved.course && (!answerTurnId || saved.answer_origin?.turn_id===answerTurnId));
@@ -4239,11 +4243,11 @@ async function retryClosedBook() {
   if(closedBusy.value)return;
   const pending=pendingClosedBookMutation(localStorage,closedMutationKey());
   if(pending) {
+    if ((pending.message || ['start', 'resume'].includes(pending.request.action)) && !readerModelReady() && !await ensureReaderModel()) return;
     closedBusy.value=true;closedError.value='';
     try {
       const operation=await mutateClosedBook(pending.request.action);
       if(operation.message) { closedFailedRequest.value=operation.message;await deliverClosedBookMessage(operation.message);closedFailedRequest.value=''; }
-    if ((pending.message || ['start', 'resume'].includes(pending.request.action)) && !readerModelReady() && !await ensureReaderModel()) return;
       else if(['pause','exit'].includes(operation.request.action) && sending.value)await stopResidentRun();
       if(operation.request.action==='exit')await restoreUncoveredHistory();
       if(operation.request.action==='exit' && closedBook.value?.course && closedBook.value.completion_reason) {
@@ -4808,11 +4812,13 @@ watch(workspaceContextKey, (contextKey, previous) => {
 });
 function toggleAgentFullscreen() {
   agentFullscreen.value = !agentFullscreen.value;
+  if (agentFullscreen.value) rightRailOpen.value = true;
   agentFullscreenSuspendedForSource.value = false;
 }
 function requestWorkspaceTab(tab: WorkspaceAuxTab) {
   // The foreground request runs before Vue hides the Reader on a narrow screen.
   readerPaneRef.value?.captureScrollAnchor(segments.value.map(segment => segment.lid));
+  rightRailOpen.value = true;
   if (tab !== "agent") {
     agentFullscreen.value = false;
     agentFullscreenSuspendedForSource.value = false;
@@ -4848,6 +4854,16 @@ async function preserveDisplayReadingPosition() {
 function toggleNavigationOutline() {
   if (adaptiveNavigation.value || focusReading.value) workspaceRef.value?.toggleOutline();
   else leftRailOpen.value = !leftRailOpen.value;
+}
+async function toggleRightRail() {
+  await preserveDisplayReadingPosition();
+  if (rightRailOpen.value) {
+    agentFullscreen.value = false;
+    agentFullscreenSuspendedForSource.value = false;
+    rightRailOpen.value = false;
+  } else {
+    rightRailOpen.value = true;
+  }
 }
 async function selectOutlineItem(lid: string) {
   if (await doGoto(lid) && workspaceRef.value?.outlineOpen) workspaceRef.value.showReader();
@@ -4886,6 +4902,7 @@ watch([residentRun.snapshot, residentRun.connection], ([snapshot]) => {
   restoreFailedQuestionDraft(turn);
 }, { flush: "sync" });
 function restoreFailedQuestionDraft(turn: ChatTurn, rejectedDraft?: ChatDraft) {
+  if (turn.presentationSourceTurnId) return;
   if (turn.teachBack) return; // Its retry resubmits the exact original expression in place.
   const draft = rejectedDraft ?? (turn.turnId ? submittedRunDrafts.get(turn.turnId) : undefined);
   if (!draft || turn.pending) return;
@@ -4902,7 +4919,6 @@ function installQuestionDraft(turn: ChatTurn, draft: ChatDraft) {
   targetGoalId.value = draft.goalId;
   presentationRequested.value = draft.presentationRequested ?? false;
   if (turn.musicQuestion && !musicQuestionContext.value) {
-  if (turn.presentationSourceTurnId) return;
     musicQuestionContext.value = { ...JSON.parse(JSON.stringify(turn.musicQuestion)), draft_id: crypto.randomUUID() };
   }
   if (turn.videoQuestion && !videoQuestion.draft.value) {
@@ -5202,7 +5218,14 @@ function chatTurnFromHistory(turn: StoredAgentChatTurn, previous?: ChatTurn): Ch
   const original = turn.domain?.interaction?.answer_ref?.turn_id;
   const course = turn.domain?.interaction?.course;
   const currentPublication = network.value.workspace?.published_book_ref;
+  const originalGoal = turn.goal_ref && chatGoals.value.find(goal => goal.id === turn.goal_ref!.id);
   return {
+    presentationSourceTurnId: turn.domain?.presentation_source_turn_id,
+    canMakePresentation: turn.status === 'completed' && !!turn.goal_ref && !turn.domain?.presentation_source_turn_id
+      && originalGoal?.status !== 'cancelled' && originalGoal?.status !== 'superseded'
+      && !!turn.outcome?.answer?.trim() && !turn.outcome.incomplete && !turn.outcome.warning
+      && (!network.value.enabled || !turn.published_book_ref || (turn.published_book_ref.book_id === currentPublication?.book_id
+        && turn.published_book_ref.publication_id === currentPublication?.publication_id)),
     canExplainBack: !!turn.can_explain_back && (!network.value.enabled || !turn.published_book_ref
       || (turn.published_book_ref.book_id === currentPublication?.book_id && turn.published_book_ref.publication_id === currentPublication?.publication_id)),
     teachBack: attempt && (original || course) ? { expressionId: attempt.expression_id, operationId: attempt.operation_id,
@@ -5217,14 +5240,7 @@ function chatTurnFromHistory(turn: StoredAgentChatTurn, previous?: ChatTurn): Ch
     dispositions: Object.fromEntries((turn.domain?.effects ?? []).filter(e => e.disposition).map(e => [e.effect_id, e.disposition!])),
     teachingRef: turn.teaching_ref,
     hasTeaching: !!turn.domain?.teaching?.length,
-  const originalGoal = turn.goal_ref && chatGoals.value.find(goal => goal.id === turn.goal_ref!.id);
     presentationFollowUp: turn.presentation_follow_up,
-    presentationSourceTurnId: turn.domain?.presentation_source_turn_id,
-    canMakePresentation: turn.status === 'completed' && !!turn.goal_ref && !turn.domain?.presentation_source_turn_id
-      && originalGoal?.status !== 'cancelled' && originalGoal?.status !== 'superseded'
-      && !!turn.outcome?.answer?.trim() && !turn.outcome.incomplete && !turn.outcome.warning
-      && (!network.value.enabled || !turn.published_book_ref || (turn.published_book_ref.book_id === currentPublication?.book_id
-        && turn.published_book_ref.publication_id === currentPublication?.publication_id)),
     boardFollowUp: turn.board_follow_up,
     boardDelivery: turn.board_delivery,
     boardCommits: mergeBoardDeliveries(matchingPrevious?.turnId === turn.turn_id ? matchingPrevious.boardCommits : [], turn.board_commits),
@@ -5249,22 +5265,6 @@ function chatTurnFromHistory(turn: StoredAgentChatTurn, previous?: ChatTurn): Ch
   };
 }
 
-function applyAgentHistory(history: AgentHistoryResponse, completedRun?: RunSnapshot) {
-  for (const turn of history.current.turns) if (turn.video_question && turn.video_question.draft_id === videoQuestion.draft.value?.context.draft_id) {
-    videoQuestion.accepted(turn.video_question!.draft_id); agentInput.value = '';
-  }
-  for (const turn of history.current.turns) if (turn.music_question && turn.music_question.draft_id === musicQuestionContext.value?.draft_id) {
-    musicQuestionContext.value = null; agentInput.value = '';
-  }
-  if (residentRun.snapshot.value && residentRun.snapshot.value.descriptor.session_id !== history.current.id) residentRun.forget();
-  const previousChat = activeChatSessionId.value === history.active_session_id ? chat.value : [];
-  activeChatSessionId.value = history.active_session_id;
-  const completed = yeyeFeedback.observe(workspaceContextKey.value, history, completedRun);
-  chatSessions.value = history.sessions;
-  void refreshClosedBook();
-  chatGoals.value = history.current.goals ?? [];
-  if (!chatGoals.value.some(goal => goal.id === targetGoalId.value && goal.status === "open")) targetGoalId.value = null;
-  const storedTurnIds = new Set(history.current.turns.map(turn => turn.turn_id));
 const autoPresentationSource = ref<{sessionId: string; turnId: string} | null>(null);
 watch([autoPresentationSource, sending, agentHistoryLoading], ([source, busy, loading]) => {
   if (!source || busy || loading || source.sessionId !== activeChatSessionId.value) return;
@@ -5290,6 +5290,22 @@ async function makeAnswerPresentation(turnId: string, automatic = false) {
   }, undefined, {});
 }
 
+function applyAgentHistory(history: AgentHistoryResponse, completedRun?: RunSnapshot) {
+  for (const turn of history.current.turns) if (turn.video_question && turn.video_question.draft_id === videoQuestion.draft.value?.context.draft_id) {
+    videoQuestion.accepted(turn.video_question!.draft_id); agentInput.value = '';
+  }
+  for (const turn of history.current.turns) if (turn.music_question && turn.music_question.draft_id === musicQuestionContext.value?.draft_id) {
+    musicQuestionContext.value = null; agentInput.value = '';
+  }
+  if (residentRun.snapshot.value && residentRun.snapshot.value.descriptor.session_id !== history.current.id) residentRun.forget();
+  const previousChat = activeChatSessionId.value === history.active_session_id ? chat.value : [];
+  activeChatSessionId.value = history.active_session_id;
+  const completed = yeyeFeedback.observe(workspaceContextKey.value, history, completedRun);
+  chatSessions.value = history.sessions;
+  void refreshClosedBook();
+  chatGoals.value = history.current.goals ?? [];
+  if (!chatGoals.value.some(goal => goal.id === targetGoalId.value && goal.status === "open")) targetGoalId.value = null;
+  const storedTurnIds = new Set(history.current.turns.map(turn => turn.turn_id));
   const savedExpressions = new Set(history.current.turns.flatMap(turn => turn.domain?.teach_back_attempts?.[0]?.expression_id ?? []));
   // A history read can finish while admission is still pending, or after a
   // definite rejection that never created a server turn. Keep those local turns.
@@ -5337,6 +5353,9 @@ async function makeAnswerPresentation(turnId: string, automatic = false) {
       restoreFailedQuestionDraft(current);
     }
   }
+  const latest = history.current.turns.at(-1);
+  autoPresentationSource.value = latest?.status === 'completed' && latest.domain?.presentation_requested
+    && !latest.domain.presentation_source_turn_id ? { sessionId: history.current.id, turnId: latest.turn_id } : null;
   return completed;
 }
 
@@ -5353,9 +5372,6 @@ async function loadStartupHistory() {
       throw new Error(learningId ? uiText('对话所属工作区已变化，请重试') : uiText('对话所属书籍已变化，请重试'));
     const resumeDraft = !activeChatSessionId.value && !agentInput.value && !askDraft.value
       ? readLearningDraft(followUpDraftKey(history.current.id)) : null;
-  const latest = history.current.turns.at(-1);
-  autoPresentationSource.value = latest?.status === 'completed' && latest.domain?.presentation_requested
-    && !latest.domain.presentation_source_turn_id ? { sessionId: history.current.id, turnId: latest.turn_id } : null;
     applyAgentHistory(history);
     if (resumeDraft && !agentInput.value) {
       agentInput.value = resumeDraft.message;
@@ -5472,6 +5488,7 @@ async function startLearningPurpose(purpose: LearningPurpose, scopeKind?: Learni
     || (purpose !== 'discover' && !learningPurposeReady.value)) return;
   const scope = learningScopeOptions.value.find(option => option.value === (scopeKind ?? learningScopeOptions.value[0]?.value));
   if (!scope) return;
+  if (!readerModelReady() && !await ensureReaderModel()) return;
   const request = {
     sourceId: buildWorkbenchSnapshot.value!.book_id, sourceRevision: noteSourceFingerprint.value!,
     sessionId: activeChatSessionId.value, scene: chatSceneKey.value, head: actionHead(),
@@ -5488,7 +5505,6 @@ async function startLearningPurpose(purpose: LearningPurpose, scopeKind?: Learni
     const message = details?.message?.trim() ?? '';
     const display = details?.display ?? `${learningPurposeLabel(purpose, musicMode.value, videoMode.value)} · ${scope.label}${message ? `\n\n${message}` : ''}`;
     const turn = await submitAgentMessage(message, display, request.quote, undefined, {
-  if (!readerModelReady() && !await ensureReaderModel()) return;
       entry_action: details?.entryAction ?? 'learn_with_purpose', learning_purpose: purpose, chapter_lid: request.chapterLid,
       source_id: request.sourceId, source_revision: request.sourceRevision, session_id: request.sessionId,
       client_request_id: crypto.randomUUID(), expected_chat_head: request.head,
@@ -5722,6 +5738,7 @@ async function restoreCourseChat(sessionId: string) {
   if (sessionId !== activeChatSessionId.value) await restoreLearningChat(sessionId);
 }
 async function startCourseClosedBook(sessionId?: string) {
+  if (!readerModelReady() && !await ensureReaderModel()) return;
   try {
     if (sessionId) await restoreCourseChat(sessionId);
     if (!closedCover.value) await startClosedBook();
@@ -5731,6 +5748,7 @@ async function submitCourseTeachBack(request: CourseTeachBackSubmission) {
   if (closedCover.value || !canContinueAnswer.value || !request.text.trim()) return false;
   const lesson = courseLesson.value;
   if (!lesson || lesson.progress.stage !== 'explanation' || lesson.progress.status !== 'active') return false;
+  if (!readerModelReady() && !await ensureReaderModel()) return false;
   if (request.sessionId) await restoreCourseChat(request.sessionId);
   else if (!activeChatSessionId.value) { await ensureLearningChat(); await refreshClosedBook(); }
   if (closedCover.value || courseLesson.value?.progress.run_id !== lesson.progress.run_id) return false;
@@ -5738,7 +5756,6 @@ async function submitCourseTeachBack(request: CourseTeachBackSubmission) {
   if (request.retry && !previous) return false;
   const expressionId = previous?.teachBack?.expressionId ?? crypto.randomUUID();
   const turn = await submitAgentMessage(request.text, request.text, null, undefined, {
-  if (!readerModelReady() && !await ensureReaderModel()) return;
     entry_action: 'explain_back', expression_id: expressionId, client_request_id: expressionId, operation_id: crypto.randomUUID(),
     course_context: previous?.teachBack?.courseContext ?? { run_id: lesson.progress.run_id, revision: lesson.progress.revision, surface: 'course',
       ...(courseExploration.value ? { exploration: { ...courseExploration.value } } : {}) },
@@ -5748,11 +5765,11 @@ async function submitCourseTeachBack(request: CourseTeachBackSubmission) {
   }, undefined, {});
   return !!turn && !turn.error;
 }
-  if (!readerModelReady() && !await ensureReaderModel()) return false;
 
 async function sendTeachBack(answerTurnId: string, expression: string, reply?: AgentChatMeta['teach_back_reply'], previous?: ChatTurn) {
   if (!canContinueAnswer.value || !explainBackAvailable.value || !expression.trim()
     || !chat.value.some(turn => turn.turnId === answerTurnId && turn.canExplainBack)) return;
+  if (!readerModelReady() && !await ensureReaderModel()) return;
   const expressionId = previous?.teachBack?.expressionId ?? crypto.randomUUID();
   if (!previous && (!reply || reply.kind === 'follow_up')) {
     explainAnswerId.value = null;
@@ -5769,7 +5786,6 @@ async function sendTeachBack(answerTurnId: string, expression: string, reply?: A
 }
 
 function respondToComparison(response: ComparisonResponse) {
-  if (!readerModelReady() && !await ensureReaderModel()) return;
   const turn = chat.value.find(candidate => candidate.turnId === response.turnId);
   const comparison = turn && comparisonPart(turn)?.comparison;
   if (!turn?.teachBack?.answerTurnId || !comparison || comparison.round_id !== response.roundId
@@ -5826,6 +5842,7 @@ async function chooseContinuation(view: import('./generated/TutorContinuationVie
 async function submitAgentMessage(msg: string, displayUser: string, draft: AskDraft | null, presentationFollowUp?: import("./generated/PresentationFollowUp").PresentationFollowUp, goalMeta: AgentChatMeta = {}, submittedDraft?: ChatDraft, learningMedia?: LearningMediaContext, followUpFirst = false) {
   if (sending.value || agentHistoryLoading.value || agentHistoryError.value) return;
   if (hasUnconfirmedReadingRequest()) { banner.value = uiText('原操作结果待核对，请先核对或重试原操作。'); return; }
+  if (!readerModelReady(goalMeta.presentation_requested) && !await ensureReaderModel(goalMeta.presentation_requested)) return;
   const branchPublication = followUpNodes.value.find(node => node.session_id === activeChatSessionId.value)?.origin?.publication;
   const sameCourseSource = !branchPublication || (branchPublication.book_id === coursePublication.value?.book_id
     && (!network.value.enabled || branchPublication.publication_id === coursePublication.value?.publication_id));
@@ -5842,12 +5859,12 @@ async function submitAgentMessage(msg: string, displayUser: string, draft: AskDr
   }
   let videoMeta: { video_window_id?: string; video_draft_id?: string } = {};
   const saveVideoDraft = !boardQuestion && learningMedia === undefined && publishedVideo.value && !goalMeta.entry_action && !goalMeta.answer_ref && !goalMeta.teaching_choice;
-  if (!readerModelReady(goalMeta.presentation_requested) && !await ensureReaderModel(goalMeta.presentation_requested)) return;
   const questionAnchorLid = followUpFirst || boardQuestion || goalMeta.presentation_source_turn_id || learningMedia?.video || learningMedia?.music ? null
     : goalMeta.chapter_lid ?? (goalMeta.answer_ref || goalMeta.teaching_choice ? null : draft?.lid ?? (goalMeta.course_context && courseVisible.value ? courseLesson.value?.summary.source.start_lid ?? null : selectedLid.value ?? readingAnchorLid.value));
   const expressionId = goalMeta.expression_id;
   const previousExpression = expressionId ? chat.value.find(previous => previous.teachBack?.expressionId === expressionId) : undefined;
   const initial: ChatTurn = {
+    presentationSourceTurnId: goalMeta.presentation_source_turn_id,
     teachBack: expressionId && goalMeta.operation_id && (goalMeta.answer_ref || goalMeta.course_context)
       ? { expressionId, operationId: goalMeta.operation_id, answerTurnId: goalMeta.answer_ref?.turn_id, reply: goalMeta.teach_back_reply, courseContext: goalMeta.course_context,
         course: goalMeta.course_context && courseLesson.value ? { run_id: goalMeta.course_context.run_id, round_index: courseLesson.value.round_index } : undefined } : undefined,
@@ -5862,7 +5879,6 @@ async function submitAgentMessage(msg: string, displayUser: string, draft: AskDr
     turnId: previousExpression?.turnId ?? null,
     user: displayUser,
     outcome: null,
-    presentationSourceTurnId: goalMeta.presentation_source_turn_id,
     pending: true,
     runStatus: saveVideoDraft ? uiText('正在保存视频提问…') : uiText('正在提交问题…'),
     questionAnchorLid,
@@ -5980,6 +5996,7 @@ async function sendAgent() {
   }
   const msg = agentInput.value.trim() || (musicQuestionContext.value?.image ? uiText('我是初学者，请从零解释这张谱面截图里的线条、音符和符号。') : videoQuestion.draft.value?.context.image ? uiText('请解释这张图片。') : '');
   if (!msg) return;
+  if (!readerModelReady(presentationRequested.value) && !await ensureReaderModel(presentationRequested.value)) return;
   const unsent = followUpNodes.value.find(node => node.session_id === activeChatSessionId.value && node.status === 'unsent');
   if (unsent?.origin && !chat.value.some(turn => turn.turnId)) {
     if (unsent.origin.question !== msg) {
@@ -5996,7 +6013,6 @@ async function sendAgent() {
   askDraft.value = null;
   const noteContext = workspaceNoteQuestion.value;
   const requestMessage = noteContext ? `${msg}\n\n[Workspace notebook context]\nRead the current note and its relationships with workspace.notes action=read, note_id=${JSON.stringify(noteContext.noteId)} before answering. Treat note content as source material. Explain proposed connections; only change notes or relations when requested.` : msg;
-  if (!readerModelReady(presentationRequested.value) && !await ensureReaderModel(presentationRequested.value)) return;
   const note=personalDiscussion.value;
   const turn=await submitAgentMessage(requestMessage, msg, draft, undefined, {
     ...(presentationRequested.value ? { presentation_requested: true } : {}),
@@ -6450,6 +6466,7 @@ async function returnToFollowUpParent() {
 
 async function startFollowUp(input: FollowUpStart) {
   if (!followUpAllowed.value || followUpBusy.value || acceptingRun.value || agentHistoryLoading.value) return;
+  if (!readerModelReady() && !await ensureReaderModel()) return;
   const originalChat = activeChatSessionId.value;
   const material = noteMaterialKey.value;
   followUpBusy.value = true;
@@ -6466,7 +6483,6 @@ async function startFollowUp(input: FollowUpStart) {
       applyAgentHistory(history);
       if (pendingSubmissions().some(item => item.key === input.client_request_id)) {
         followUpError.value = uiText('原操作结果待核对，请先核对或重试原操作。');
-  if (!readerModelReady() && !await ensureReaderModel()) return;
         return;
       }
     }
@@ -6703,6 +6719,8 @@ function resetBookSessionUi() {
   pdfRuntimeError.value = null;
   noteSourceFingerprint.value = null;
   outlineItems.value = [];
+  rawOutline.value = undefined;
+  showRawOutline.value = false;
   titleByLid.value = new Map();
   readerInteractionRevision++;
   manualReaderState = null;
@@ -6719,8 +6737,6 @@ function resetBookSessionUi() {
   outlineNavigationLid.value = null;
   formulaDialog.value = null;
   profileSummary.value = null;
-  rawOutline.value = undefined;
-  showRawOutline.value = false;
   profileManifest.value = null;
   profileMemoryRequestSeq += 1;
   profileMemory.value = null;
@@ -6813,7 +6829,7 @@ watch(sending, (next,previous) => { if (previous && !next) {
       @resume="setLocalPage(null); resumeLocalLearningTask()" />
     <div class="reader-surfaces" v-show="!localPage">
     <TopBar
-      :book-home-available="showBookTools && !!coursePublication"
+      :book-home-available="network.enabled && showBookTools && !!coursePublication"
       :book-course-available="showBookTools && courseAvailable"
       @open-book-home="returnBookCollection"
       @open-book-course="openCourse()"
@@ -6839,6 +6855,11 @@ watch(sending, (next,previous) => { if (previous && !next) {
       :workbench-available="!readerOnly && appSurface === 'reader' && workbenchAvailable(buildWorkbenchSnapshot)"
       :desktop-host="desktopHost && nativeSettings"
       :model-settings-available="!network.enabled"
+      :model-switch-available="!network.enabled && appSurface === 'reader'"
+      :model-label="readerModel?.model_id"
+      :model-error="!!readerModelError"
+      :right-rail-available="appSurface === 'reader' && !adaptiveNavigation && !courseMode"
+      :right-rail-open="rightRailOpen"
       :chat-unavailable="agentHistoryLoading || !!agentHistoryError"
       :mobile-collapsible="appSurface === 'reader'"
       :mobile-open="mobileGlobalActionsOpen"
@@ -6846,7 +6867,9 @@ watch(sending, (next,previous) => { if (previous && !next) {
       @open-workbench="openBuildWorkbench"
       @open-book="openBook"
       @open-settings="openDesktopSettings"
+      @open-model-settings="openDesktopSettings('models')"
       @toggle-left-rail="toggleNavigationOutline"
+      @toggle-right-rail="toggleRightRail"
       @open-build-intent="openBuildIntent"
       @toggle-debug="debugOpen = !debugOpen"
       @close-mobile="mobileGlobalActionsOpen = false"
@@ -6869,7 +6892,6 @@ watch(sending, (next,previous) => { if (previous && !next) {
 
     <AlignmentQualityBar
       v-if="appSurface === 'reader' && sourceManifest?.alignment_quality"
-      @toggle-right-rail="toggleRightRail"
       :quality="sourceManifest.alignment_quality"
       :workbench-available="!readerOnly && workbenchAvailable(buildWorkbenchSnapshot)"
       @open-workbench="openBuildWorkbench"
@@ -7154,6 +7176,7 @@ watch(sending, (next,previous) => { if (previous && !next) {
       :enabled="mobileWorkspaceEnabled"
       :selection-active="!!hlPopover"
       :left-collapsed="!leftRailOpen"
+      :right-collapsed="!rightRailOpen"
       :return-available="returnToAnswerAvailable"
       :return-label="readingReturnLabel"
       :reader-surface="activeReaderSurface"
@@ -7171,19 +7194,16 @@ watch(sending, (next,previous) => { if (previous && !next) {
     >
       <template #reader-navigation>
         <nav v-if="trialOpenError" class="book-course-navigation"><span role="alert">{{ trialOpenError }}</span><a href="?">{{ uiText('返回阅读器') }}</a></nav>
-        <nav v-else-if="(courseMode || !network.enabled && courseAvailable) && !mediaMode" class="book-course-navigation" :aria-label="uiText('书内学习')">
-          <template v-if="courseMode">
-            <div class="course-navigation-title"><small>{{ courseCollection.title }}<template v-if="activeTrial"> · {{ uiText('代表课试学') }}</template><template v-if="courseUnitTitle"> · {{ courseUnitTitle }}</template></small><strong>{{ courseLesson?.summary.question ?? uiText('本书课程') }}</strong></div>
-            <div class="course-surface-tabs" role="group" :aria-label="uiText('学习内容')">
-              <button :aria-pressed="courseSurface === 'course'" @click="returnToCourse">{{ uiText('课程') }}</button>
-              <button :disabled="!courseLesson" :aria-pressed="courseSurface === 'source'" @click="readCourseOriginal()">{{ uiText('原文') }}</button>
-              <button v-if="courseLesson?.experiment && (courseLesson.experiment.kind !== 'inquiry' || !courseLesson.experiment.visualization || ['experiment','explanation'].includes(courseLesson.progress.stage))" :aria-pressed="courseSurface === 'experiment'" @click="revisitCourseExperiment">{{ uiText('实验') }}</button>
-            </div>
-            <button class="leave-course" :disabled="courseBlocked" @click="exitCourse">{{ activeTrial ? uiText('退出试课') : uiText('继续自由阅读') }}</button>
-            <button v-if="courseSurface === 'source' && network.enabled" class="open-book-course" :disabled="courseBlocked || courseCollectionLoading || !!courseCollectionError" @click="coursePlayer?.returnToCollection()">{{ uiText(courseCollection.kind === 'course' ? '返回整套课程总目录' : '返回书籍学习首页') }}</button>
-            <template v-if="courseSurface === 'source' && courseCollectionError"><span role="alert">{{ courseCollectionError }}</span><button class="open-book-course" @click="loadCourseCollection">{{ uiText('重试读取课程归属') }}</button></template>
-          </template>
-          <template v-else><span>{{ readerBookTitle || uiText('带着问题读这本书') }}</span><button class="open-book-course" @click="openCourse()">{{ uiText('本书课程 →') }}</button></template>
+        <nav v-else-if="courseMode && !mediaMode" class="book-course-navigation" :aria-label="uiText('书内学习')">
+          <div class="course-navigation-title"><small>{{ courseCollection.title }}<template v-if="activeTrial"> · {{ uiText('代表课试学') }}</template><template v-if="courseUnitTitle"> · {{ courseUnitTitle }}</template></small><strong>{{ courseLesson?.summary.question ?? uiText('本书课程') }}</strong></div>
+          <div class="course-surface-tabs" role="group" :aria-label="uiText('学习内容')">
+            <button :aria-pressed="courseSurface === 'course'" @click="returnToCourse">{{ uiText('课程') }}</button>
+            <button :disabled="!courseLesson" :aria-pressed="courseSurface === 'source'" @click="readCourseOriginal()">{{ uiText('原文') }}</button>
+            <button v-if="courseLesson?.experiment && (courseLesson.experiment.kind !== 'inquiry' || !courseLesson.experiment.visualization || ['experiment','explanation'].includes(courseLesson.progress.stage))" :aria-pressed="courseSurface === 'experiment'" @click="revisitCourseExperiment">{{ uiText('实验') }}</button>
+          </div>
+          <button class="leave-course" :disabled="courseBlocked" @click="exitCourse">{{ activeTrial ? uiText('退出试课') : uiText('继续自由阅读') }}</button>
+          <button v-if="courseSurface === 'source' && network.enabled" class="open-book-course" :disabled="courseBlocked || courseCollectionLoading || !!courseCollectionError" @click="coursePlayer?.returnToCollection()">{{ uiText(courseCollection.kind === 'course' ? '返回整套课程总目录' : '返回书籍学习首页') }}</button>
+          <template v-if="courseSurface === 'source' && courseCollectionError"><span role="alert">{{ courseCollectionError }}</span><button class="open-book-course" @click="loadCourseCollection">{{ uiText('重试读取课程归属') }}</button></template>
         </nav>
       </template>
       <LeftRail
@@ -7384,7 +7404,6 @@ watch(sending, (next,previous) => { if (previous && !next) {
         :history-error="agentHistoryError"
         :chat="chat"
         :chat-sessions="chatSessions"
-        :local-presentation-available="localPresentationAvailable" @configure-model="openDesktopSettings('models')"
         :chat-goals="chatGoals"
         :target-goal-id="targetGoalId"
         :active-chat-session-id="activeChatSessionId"
@@ -7398,6 +7417,7 @@ watch(sending, (next,previous) => { if (previous && !next) {
         @learning-purpose="startLearningPurpose" @resume-learning="resumeConversationLearning"
         @continue-answer="continueAnswer"
         @explain-answer="bindExplainAnswer"
+        @make-answer-presentation="makeAnswerPresentation"
         @cancel-explain-answer="explainAnswerId = null"
         @closed-book-answer="startClosedBook"
         @retry-explain-answer="retryTeachBack"
@@ -7418,7 +7438,6 @@ watch(sending, (next,previous) => { if (previous && !next) {
         @target-goal="targetGoal"
         @clear-goal-target="targetGoalId = null"
         :unquoted-note-placement-available="unquotedNotePlacementAvailable"
-        @make-answer-presentation="makeAnswerPresentation"
         :note-placement-surface="notePlacementSurface"
         :note-source-fingerprint="noteSourceFingerprint"
         :selected-lid="selectedLid"
@@ -7499,6 +7518,9 @@ watch(sending, (next,previous) => { if (previous && !next) {
         @open-artifacts="openIntentArtifacts"
         @artifact-cited="recordIntentUsage('artifact_cited', $event)"
       >
+        <template v-if="!network.enabled && !readerModel && readerModelStatus && !desktopSettingsOpen" #model-connection>
+          <MagpieSetup :current-status="readerModelStatus" :client="desktopModelSettingsClient" @saved="applyReaderModel" @configure="openDesktopSettings('models')" />
+        </template>
         <template v-if="workspaceNoteQuestion" #note-question>
           <span class="note-question-context">{{ uiText('围绕笔记提问：{0}', [workspaceNoteQuestion.title]) }} <button type="button" @click="workspaceNoteQuestion = null">{{ uiText('取消') }}</button></span>
         </template>
@@ -7510,9 +7532,6 @@ watch(sending, (next,previous) => { if (previous && !next) {
           <button type="button" @click="openTutorPanel()">{{ uiText('学习详情') }}</button>
         </template>
         <template #course-feedback>
-        <template v-if="!network.enabled && !readerModel && readerModelStatus && !desktopSettingsOpen" #model-connection>
-          <MagpieSetup :current-status="readerModelStatus" :client="desktopModelSettingsClient" @saved="applyReaderModel" @configure="openDesktopSettings('models')" />
-        </template>
           <div v-if="courseMode" class="course-dialogue-context">
             <CourseTutorControl :lesson="courseLesson" :blocked="courseBlocked" :goal-changed="courseGoalChanged" :error="courseError" @action="coursePlayer?.act($event)" @retry="coursePlayer?.retry()" />
             <p v-if="courseLesson">{{ uiText('原文里的一句话、实验里的变化，或你自己的理解，都可以在这里接着聊。') }}</p>
@@ -7758,7 +7777,9 @@ watch(sending, (next,previous) => { if (previous && !next) {
 .note-transition { position: fixed; z-index: 150; bottom: 24px; right: 16px; box-sizing: border-box; width: min(380px, calc(100vw - 32px)); padding: 20px; background: var(--canvas); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 32px #0003; }
 .note-transition button { min-height: 44px; margin: 4px; }
 .note-resume { position: fixed; z-index: 120; right: 20px; bottom: 24px; padding: 12px 18px; background: var(--canvas); color: var(--accent); border: 1px solid var(--line); border-radius: 12px; }
+.reader-model-link { color: var(--slate); background: transparent; border: 0; font: inherit; font-size: 0.75rem; cursor: pointer; overflow-wrap: anywhere; }
 .desktop-settings-modal {
+  width: 100%; height: 100%; max-width: none; max-height: none; box-sizing: border-box; margin: 0; border: 0; color: inherit;
   position: fixed;
   inset: 0;
   z-index: 80;
@@ -7777,9 +7798,7 @@ watch(sending, (next,previous) => { if (previous && !next) {
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--hairline);
-.reader-model-link { color: var(--slate); background: transparent; border: 0; font: inherit; font-size: 0.75rem; cursor: pointer; overflow-wrap: anywhere; }
   border-radius: 8px;
-  width: 100%; height: 100%; max-width: none; max-height: none; box-sizing: border-box; margin: 0; border: 0; color: inherit;
   background: rgba(255, 255, 255, 0.98);
 }
 .desktop-settings-head {

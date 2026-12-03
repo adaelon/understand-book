@@ -12,7 +12,7 @@ const shareHighlight = inject(shareHighlightKey, null);
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComputedRef } from "vue";
 const thoughtCaptureError=ref('');
 async function rememberUserThought(turnId:string) {try {thoughtCaptureError.value='';await captureUserThought(props.activeChatSessionId,turnId);} catch(error) {thoughtCaptureError.value=(error as Error).message;}}
-import { ArrowRight, ArrowUp, BookOpen, ChevronDown, ChevronLeft, ChevronUp, CircleHelp, ExternalLink, GitFork, Link2, Link2Off, Maximize2, Minimize2, Plus, Presentation, SlidersHorizontal, Square, Undo2, X } from "@lucide/vue";
+import { ArrowRight, ArrowUp, BookOpen, ChevronDown, ChevronLeft, ChevronUp, CircleHelp, ExternalLink, GitFork, Link2, Link2Off, Maximize2, Minimize2, PanelRightClose, Plus, Presentation, SlidersHorizontal, Square, Undo2, X } from "@lucide/vue";
 import MobileLearningSheet from './MobileLearningSheet.vue';
 import FollowUpPathPanel from './FollowUpPathPanel.vue';
 import type { FollowUpAnchor, FollowUpNode, FollowUpOrigin, FollowUpStart } from '../follow-up-conversations';
@@ -152,6 +152,7 @@ const props = withDefaults(defineProps<{
   activeChatSessionId: string;
   fullscreen?: boolean;
   companionVisible?: boolean;
+  collapsible?: boolean;
   waitingTurnId?: string | null;
   learningTitle?: string;
   courseActive?: boolean;
@@ -174,8 +175,8 @@ const props = withDefaults(defineProps<{
   historyError?: string | null;
   runConnection?: string;
   canStop?: boolean;
-  stopping?: boolean;
   localPresentationAvailable?: boolean;
+  stopping?: boolean;
   unquotedNotePlacementAvailable?: boolean;
   notePlacementSurface?: "markdown" | "pdf";
   noteSourceFingerprint?: string | null;
@@ -249,9 +250,9 @@ const emit = defineEmits<{
   (e: 'continue-personal-note', turnId: string, reference: import('../generated/NoteRef').NoteRef): void;
   (e: 'continue-answer', turnId: string): void;
   (e: 'explain-answer', turnId: string): void;
-  (e: 'cancel-explain-answer'): void;
   (e: 'make-answer-presentation', turnId: string): void;
   (e: 'configure-model'): void;
+  (e: 'cancel-explain-answer'): void;
   (e: 'closed-book-answer', turnId: string): void;
   (e: 'retry-explain-answer', turn: ChatTurn): void;
   (e: 'comparison-response', response: ComparisonResponse): void;
@@ -266,6 +267,7 @@ const emit = defineEmits<{
   (e: "retry-history"): void;
   (e: "stop-agent"): void;
   (e: "toggle-fullscreen"): void;
+  (e: "collapse"): void;
   (e: "open-voice-settings"): void;
   (e: "continue-goal", goalId: string): void;
   (e: "show-allowance"): void;
@@ -346,11 +348,13 @@ const sessionSidebarHost = ref<HTMLElement | null>(null);
 const responseSidebarHost = ref<HTMLElement | null>(null);
 const recordsSidebarHost = ref<HTMLElement | null>(null);
 const recordsSheetHost = ref<HTMLElement | null>(null);
+const learningDetailsSheetHost = ref<HTMLElement | null>(null);
 const useLearningSheet = computed(() => !wideConversation.value);
 const goalToolsTarget = computed(() => useLearningSheet.value ? mobileGoalHost.value : wideConversation.value ? goalSidebarHost.value : null);
 const teachingToolsTarget = computed(() => useLearningSheet.value ? mobileTeachingHost.value : wideConversation.value ? teachingSidebarHost.value : null);
 const sessionToolsTarget = computed(() => mobileConversation.value ? mobileSessionHost.value : wideConversation.value ? sessionSidebarHost.value : null);
 const recordsToolsTarget = computed(() => mobileConversation.value ? mobileRecordsHost.value : wideConversation.value ? recordsSidebarHost.value : recordsSheetHost.value);
+const learningDetailsTarget = computed(() => !mobileConversation.value && !wideConversation.value ? learningDetailsSheetHost.value : null);
 const followUpSide = ref<HTMLElement>();
 const followUpSheet = ref<HTMLElement>();
 const followUpToggle = ref<HTMLButtonElement>();
@@ -982,16 +986,12 @@ watch(() => [props.askDraft, props.activeChatSessionId] as const, async ([draft,
   if (!mobileViewport.value || session === oldSession) agentInputRef.value?.focus();
 });
 
+let anchoredPresentationSource: string | null = null;
 async function scrollTranscriptToLatest() {
   await nextTick();
   const el = transcriptRef.value;
   if (!el || !followTranscript.value) return;
-let anchoredPresentationSource: string | null = null;
   const latest = props.chat.at(-1);
-  if (latest?.turnId && comparisonPart(latest)) {
-    const card = el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(latest.turnId)}"] .teach-back-comparison`);
-    if (card) { el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top; return; }
-  }
   if (latest?.pending && latest.presentationSourceTurnId) {
     if (anchoredPresentationSource === latest.presentationSourceTurnId) return;
     const answer = el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(latest.presentationSourceTurnId)}"] .ans-text`);
@@ -1003,14 +1003,18 @@ let anchoredPresentationSource: string | null = null;
     return;
   }
   anchoredPresentationSource = null;
+  if (latest?.turnId && comparisonPart(latest)) {
+    const card = el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(latest.turnId)}"] .teach-back-comparison`);
+    if (card) { el.scrollTop += card.getBoundingClientRect().top - el.getBoundingClientRect().top; return; }
+  }
   el.scrollTop = el.scrollHeight;
 }
 watch(() => props.activeChatSessionId, () => {
+  anchoredPresentationSource = null;
   followTranscript.value = true;
   void scrollTranscriptToLatest();
 });
 watch(
-  anchoredPresentationSource = null;
   () => {
     const last = props.chat[props.chat.length - 1];
     return [
@@ -1715,9 +1719,20 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
           <button ref="recapButton" class="recap-button" :disabled="!props.activeChatSessionId || props.historyLoading || !!props.historyError" @click="recapOpen = true">{{ musicMode ? uiText('本次聆听回顾') : uiText('本次阅读回顾') }}</button>
           <button ref="historyButton" class="history-button" :title="uiText('打开对话历史')" :disabled="props.historyLoading || !!props.historyError" @click="historyOpen = true"> {{ uiText('本书历史') }} <span>{{ historySessions.length }}</span>
           </button>
-          <slot name="learning-details" />
+          <Teleport v-if="!workspaceVisible" :to="learningDetailsTarget || 'body'" :disabled="!learningDetailsTarget"><slot name="learning-details" /></Teleport>
           </div>
           </Teleport>
+          <button
+            v-if="useLearningSheet && !mobileConversation && ($slots['learning-goal'] || $slots['tutor-control'] || $slots['learning-details'])"
+            type="button"
+            class="learning-settings-icon"
+            :class="{ attention: !!learningAttention, 'has-goal': !!(learningAttention || learningTitle) }"
+            :aria-label="uiText('学习设置')"
+            :title="(learningAttention || learningTitle) ? `${uiText('学习设置')} · ${learningAttention || learningTitle}` : uiText('学习设置')"
+            aria-haspopup="dialog"
+            :aria-expanded="mobileToolsOpen"
+            @click="mobileToolsOpen = true; chatMenuOpen = false; contextMenuOpen = false"
+          ><SlidersHorizontal :size="15" aria-hidden="true" /></button>
           <button
             ref="fullscreenButton"
             type="button"
@@ -1726,14 +1741,23 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
             :aria-pressed="!!props.fullscreen"
             @click="emit('toggle-fullscreen')"
           ><Minimize2 v-if="props.fullscreen" :size="16" aria-hidden="true" /><Maximize2 v-else :size="16" aria-hidden="true" /></button>
+          <button
+            v-if="props.collapsible && !props.fullscreen"
+            type="button"
+            class="collapse-rail-button"
+            :aria-label="uiText('收起问答栏')"
+            :title="uiText('收起问答栏')"
+            @click="emit('collapse')"
+          ><PanelRightClose :size="16" aria-hidden="true" /></button>
         </div>
     </div>
 
     <MobileLearningSheet :open="useLearningSheet && mobileToolsOpen" :title="mobileConversation ? uiText('学习与会话') : uiText('学习设置')" @close="mobileToolsOpen = false">
       <div ref="mobileGoalHost" @click.capture="leaveMobileGoalTools" />
       <div class="mobile-tool-section"><p>{{ uiText('学习方式') }}</p><div ref="mobileTeachingHost" /></div>
-      <nav v-show="!workspaceVisible" class="mobile-tool-section" :aria-label="uiText('本书会话')"><p>{{ uiText('会话') }}</p><div ref="mobileSessionHost" /></nav>
-      <nav v-if="!workspaceVisible" class="mobile-tool-section mobile-tool-links" :aria-label="musicMode ? uiText('伴听工具') : uiText('阅读工具')">
+      <div v-if="!mobileConversation" class="mobile-tool-section"><p>{{uiText('学习记录')}}</p><div class="sheet-records-row"><div ref="recordsSheetHost" class="sheet-records-host" @click.capture="mobileToolsOpen=false"/><div ref="learningDetailsSheetHost" class="sheet-learning-details" @click.capture="mobileToolsOpen=false"/></div></div>
+      <nav v-show="mobileConversation && !workspaceVisible" class="mobile-tool-section" :aria-label="uiText('本书会话')"><p>{{ uiText('会话') }}</p><div ref="mobileSessionHost" /></nav>
+      <nav v-if="mobileConversation && !workspaceVisible" class="mobile-tool-section mobile-tool-links" :aria-label="musicMode ? uiText('伴听工具') : uiText('阅读工具')">
         <button v-if="openGoals.length" type="button" @click="mobileToolsOpen = false; openTaskDetails($event)">{{ openGoals.length }} {{ uiText('项待办') }}<ArrowRight :size="15" aria-hidden="true" /></button>
         <button v-for="tab in tabs.filter(tab => tab.id !== 'agent')" :key="tab.id" type="button" @click="mobileToolsOpen = false; selectTab(tab.id)">{{ tab.label }}<ArrowRight :size="15" aria-hidden="true" /></button>
         <button type="button" @click="mobileToolsOpen = false; emit('workspace-menu')">{{ uiText('阅读设置') }}<ArrowRight :size="15" aria-hidden="true" /></button>
@@ -1754,7 +1778,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
       <slot name="learning-goal" />
       </Teleport>
       <div class="discussion-context" :class="{ 'compact-context': useLearningSheet && !mobileConversation }">
-      <button v-if="useLearningSheet && !mobileConversation && ($slots['learning-goal'] || $slots['tutor-control'])" type="button" class="workspace-settings" :aria-label="uiText('学习设置')" aria-haspopup="dialog" :aria-expanded="mobileToolsOpen" @click="mobileToolsOpen = true">
+      <button v-if="workspaceVisible && useLearningSheet && !mobileConversation && ($slots['learning-goal'] || $slots['tutor-control'])" type="button" class="workspace-settings" :aria-label="uiText('学习设置')" aria-haspopup="dialog" :aria-expanded="mobileToolsOpen" @click="mobileToolsOpen = true">
         <SlidersHorizontal :size="15" aria-hidden="true" /><span>{{ uiText('学习设置') }}</span><small v-if="learningAttention || learningTitle" :title="learningAttention || learningTitle">{{ learningAttention || learningTitle }}</small>
       </button>
       <button v-if="openGoals.length" ref="taskSummaryButton" class="task-summary-toggle" type="button" :aria-expanded="taskDetailsOpen" aria-controls="reader-task-details" @click="openTaskDetails">
@@ -1899,6 +1923,11 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
                   :data-answer-part="pi"
                   v-html="part.html"
                 ></div>
+                <div v-else-if="part.kind === 'book_sources'" class="answer-book-sources" data-reader-selection-ignore>
+                  <button type="button" class="agent-source-button" :disabled="!turn.turnId" @click.stop="openAgentSources(turn, part.ids, $event)">
+                    <BookOpen :size="14" aria-hidden="true" />{{ uiText('查阅原文') }}
+                  </button>
+                </div>
                 <template v-else-if="part.kind === 'presentation' && turn.turnId">
                 <button v-if="workspaceVisible" class="presentation-reference" @click="selectPresentation(turn.turnId, part)">{{ uiText('打开演示 · 版本') }} {{ part.revision }}</button>
                 <AgentPresentation v-if="loadedPresentations.has(presentationKey(turn.turnId, part))"
@@ -1923,11 +1952,6 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
                   @source="(id, anchor) => openAgentSources(turn, [id], { currentTarget: anchor })" />
                 </template>
               </template>
-                <div v-else-if="part.kind === 'book_sources'" class="answer-book-sources" data-reader-selection-ignore>
-                  <button type="button" class="agent-source-button" :disabled="!turn.turnId" @click.stop="openAgentSources(turn, part.ids, $event)">
-                    <BookOpen :size="14" aria-hidden="true" />{{ uiText('查阅原文') }}
-                  </button>
-                </div>
             </div>
             <p v-else class="ans-text">{{ uiText('暂无回答。') }}</p>
             </MessageThoughts>
@@ -1961,8 +1985,14 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
               @click="emit('open-board-location', { board_id: turn.boardDelivery.board_id, item_id: turn.boardDelivery.item_ids[0], block_id: turn.boardDelivery.block_ids[0] })">
               <span>{{ uiText('在画板中查看') }}</span><ArrowRight :size="14" aria-hidden="true" />
             </button>
+            <button v-if="turn.turnId && pageForAnswer.get(turn.turnId)?.pending && pageForAnswer.get(turn.turnId)?.turnId" type="button" class="presentation-reference"
+              @click="scrollToTurn(pageForAnswer.get(turn.turnId)!.turnId!)">{{ uiText('查看演示页制作进度') }}</button>
+            <button v-if="turn.turnId && deliveredPages.has(turn.turnId)" type="button" class="presentation-reference"
+              @click="selectPresentation(deliveredPages.get(turn.turnId)!.turnId, deliveredPages.get(turn.turnId)!.reference)">{{ uiText('打开演示 · 版本') }} {{ deliveredPages.get(turn.turnId)!.reference.revision }}</button>
             <details v-if="deliveredAnswerText(turn)" class="answer-actions">
               <summary>{{ uiText('回答操作') }}</summary>
+              <button v-if="canMakePage(turn) && !presentationUnavailable" type="button" :disabled="runActive || historyLoading || !!historyError"
+                @click="emit('make-answer-presentation', turn.turnId!)">{{ uiText('根据这段讲解制作演示页') }}</button>
               <button v-if="turn !== latestAnswerTurn && turn.canExplainBack && explainBackAvailable && !workspaceVisible"
                 type="button" class="history-explain" :disabled="explainBackBlocked" @click="explainFromAnswer(turn)">{{ uiText('我来解释一下') }}</button>
               <button type="button" class="answer-add-board" @click="emit('add-to-board', { kind: 'answer', session_id: activeChatSessionId, turn_id: turn.turnId! })">{{ uiText('完整回答加入画板') }}</button>
@@ -1985,14 +2015,8 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
                 <template v-else>
                   <button v-if="props.isGoto(eff)" @click="emit('undo-effect', ti, ei, eff)">{{ uiText('返回原位置') }}</button>
                   <template v-else>
-            <button v-if="turn.turnId && pageForAnswer.get(turn.turnId)?.pending && pageForAnswer.get(turn.turnId)?.turnId" type="button" class="presentation-reference"
-              @click="scrollToTurn(pageForAnswer.get(turn.turnId)!.turnId!)">{{ uiText('查看演示页制作进度') }}</button>
-            <button v-if="turn.turnId && deliveredPages.has(turn.turnId)" type="button" class="presentation-reference"
-              @click="selectPresentation(deliveredPages.get(turn.turnId)!.turnId, deliveredPages.get(turn.turnId)!.reference)">{{ uiText('打开演示 · 版本') }} {{ deliveredPages.get(turn.turnId)!.reference.revision }}</button>
                     <button v-if="props.showEffectPrimary(eff)" @click="emit('keep-effect', ti, ei, eff)">
                       {{ props.effectPrimaryLabel(eff) }}
-              <button v-if="canMakePage(turn) && !presentationUnavailable" type="button" :disabled="runActive || historyLoading || !!historyError"
-                @click="emit('make-answer-presentation', turn.turnId!)">{{ uiText('根据这段讲解制作演示页') }}</button>
                     </button>
                     <button v-if="props.showEffectSecondary(eff)" class="undo" @click="emit('undo-effect', ti, ei, eff)">
                       {{ props.effectSecondaryLabel(eff) }}
@@ -2068,6 +2092,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
         </button>
         <p v-if="props.videoError" role="alert">{{ props.videoError }}</p>
         <p v-if="props.questionSendBlocked" role="status">{{ props.questionSendBlocked }}</p>
+        <slot name="model-connection" />
         <slot v-if="useLearningSheet" name="practice-offer" />
         <div v-show="mobileConversation && !!mobileResponseTurn" class="mobile-response-toolbar"><div ref="responseEditingHost" /><button type="button" class="mobile-editor-close" :aria-label="uiText('收起作答')" @click="closeResponseEditor"><X :size="18" aria-hidden="true" /></button></div>
         <Teleport :to="learningDockTarget || 'body'" :disabled="!learningDockTarget">
@@ -2092,7 +2117,6 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
         </div>
         </Teleport>
         <div v-if="explainOrigin" class="teach-back-binding">
-        <slot name="model-connection" />
           <button type="button" class="teach-back-origin" @click="scrollToTurn(explainOrigin.turnId!)">
             <Link2 :size="14" aria-hidden="true" /><span>{{ uiText('正在解释这条回答') }} · {{ explainOrigin.user }}</span>
           </button>
@@ -2148,7 +2172,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
           </button>
         </div>
           <button v-if="!explainOrigin" type="button" class="presentation-request" data-tour="presentation" role="switch" :aria-checked="presentationRequested" :aria-label="uiText('演示页')"
-            :title="presentationUnavailable ? uiText('演示制作暂不可用') : uiText('将本次问题制作成可交互的演示页')"
+            :title="!localPresentationAvailable ? uiText('演示预览需要支持图像的模型，可在顶部切换模型') : presentationUnavailable ? uiText('演示制作暂不可用') : presentationHint()"
             :disabled="presentationUnavailable || sending || canStop || stopping || historyLoading || !!historyError || questionInputBlocked"
             @click="presentationRequested = !presentationRequested">
             <Presentation :size="16" aria-hidden="true" /><span>{{ uiText('演示页') }}</span><span class="presentation-switch-track" aria-hidden="true"><span /></span>
@@ -2456,9 +2480,6 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
 .compact-context .task-summary-status { max-width: none; }
 .workspace-settings:hover, .compact-context .task-summary-toggle:hover { background: var(--surface-soft); }
 .right-rail.compact-conversation .conversation-main .agent-input { container: question-field / inline-size; padding: 6px 10px max(8px, env(safe-area-inset-bottom)); }
-@media (min-width: 1024px) {
-  .right-rail.compact-conversation .rail-toolbar.agent-head { padding: 4px 12px; }
-}
 .compact-conversation .agent-compose-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 4px 6px; gap: 2px 6px; }
 .compact-conversation .agent-compose-row textarea { grid-column: 1 / -1; }
 .compact-conversation .agent-compose-row > .send-agent, .compact-conversation .agent-compose-row > .stop-agent { grid-column: 2; min-width: 0; padding-inline: 12px; }
@@ -2924,7 +2945,9 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
 .answer-markdown {
   display: contents;
 }
+.answer-book-sources { margin: 0.6rem 0; user-select: none; }
 .ans-text :deep(.agent-source-button) {
+  user-select: none;
   min-height: 26px;
   max-width: 100%;
   display: inline-flex;
@@ -2945,9 +2968,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
   border-color: #1764c0;
   background: rgba(33, 112, 214, 0.14);
 }
-.answer-book-sources { margin: 0.6rem 0; user-select: none; }
 .ans-text :deep(.agent-source-button span) {
-  user-select: none;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -3302,7 +3323,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
 .compose-caption { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--steel); font-size: .75rem; }
 .compose-caption button { min-height: 28px; padding: 2px 8px; border: 0; background: transparent; }
 .transcript { min-height: 0; padding: 12px 16px 16px; }
-.rail-toolbar.agent-head { flex: 0 0 auto; min-height: 52px; padding: 4px 12px; align-items: center; flex-wrap: nowrap; gap: 8px; border-bottom: 1px solid var(--hairline-soft); z-index: 6; }
+.rail-toolbar.agent-head { flex: 0 0 auto; min-height: 46px; padding: 3px 10px; align-items: center; flex-wrap: nowrap; gap: 6px; border-bottom: 1px solid var(--hairline-soft); z-index: 6; }
 .rail-title { display: none; margin: 0; white-space: nowrap; }
 .right-rail.fullscreen .rail-title { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 .rail-toolbar .context-tabs { display: flex; align-items: center; gap: 2px; padding: 0; border: 0; background: transparent; position: static; min-width: 0; }
@@ -3312,7 +3333,16 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
 .chat-menu-toggle, .context-menu-toggle { display: inline-flex; min-height: 36px; align-items: center; gap: 3px; padding: 4px 7px; border: 0; border-radius: 6px; background: transparent; color: var(--steel); font-size: .8rem; white-space: nowrap; }
 .context-menu-toggle.active { background: var(--surface-soft); color: var(--ink); }
 .tool-attention { color: var(--brand-green-deep); font-size: .75rem; }
-.chat-actions .fullscreen-button { width: 40px; min-height: 40px; padding: 0; border: 0; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; }
+.chat-actions :is(.fullscreen-button, .collapse-rail-button, .learning-settings-icon) { position: relative; width: 34px; min-height: 36px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--steel); display: inline-flex; align-items: center; justify-content: center; }
+.chat-actions :is(.fullscreen-button, .collapse-rail-button, .learning-settings-icon):hover { background: var(--surface-soft); color: var(--ink); }
+.chat-actions .learning-settings-icon.has-goal::after { content: ''; position: absolute; top: 7px; right: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--brand-accent); }
+.chat-actions .learning-settings-icon.attention::after { background: var(--brand-green-deep); }
+.sheet-records-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sheet-records-host, .sheet-learning-details, .sheet-records-row .conversation-learning-actions { display: contents; }
+.sheet-records-row :deep(button) { min-height: 32px; padding: 4px 12px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface-soft); color: var(--ink); font-size: .8rem; }
+.sheet-records-row :deep(button:hover:not(:disabled)) { border-color: var(--brand-accent); color: var(--brand-accent-deep); }
+button.quiet { min-height: 0; padding: 2px 6px; border: 0; border-radius: 5px; background: transparent; color: var(--steel); font-size: .76rem; }
+button.quiet:hover:not(:disabled) { background: var(--surface-soft); color: var(--ink); }
 .chat-secondary-actions, .secondary-tabs { display: flex; flex-direction: column; align-items: stretch; gap: 4px; position: absolute; z-index: 20; top: calc(100% + 4px); width: 230px; max-height: calc(var(--app-input-viewport-height, var(--app-content-height, 100dvh)) - 80px); overflow-y: auto; padding: 8px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--canvas); box-shadow: 0 8px 24px #0002; }
 .chat-secondary-actions { right: 0; }
 .secondary-tabs { left: 0; width: 160px; }
@@ -3332,10 +3362,15 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
 .goal-work-items span { flex: 0 0 auto; color: var(--steel); }
 .goal-actions { flex-wrap: wrap; }
 @container reading-assistant (max-width: 380px) {
-  .rail-toolbar.agent-head { padding-inline: 8px; gap: 4px; }
-  .rail-toolbar .tab { padding-inline: 8px; }
+  .rail-toolbar.agent-head { min-height: 44px; padding-inline: 6px; gap: 2px; }
+  .rail-toolbar .tab { padding: 4px 6px; min-height: 34px; font-size: .79rem; gap: 4px; }
+  .chat-menu-toggle, .context-menu-toggle { min-height: 34px; padding: 4px 5px; font-size: .78rem; gap: 2px; }
+  .chat-actions :is(.fullscreen-button, .collapse-rail-button, .learning-settings-icon) { width: 30px; min-height: 34px; }
   .task-summary-title { display: none; }
   .secondary-tabs { left: auto; right: 0; }
+}
+@container reading-assistant (max-width: 325px) {
+  #reader-tab-agent :deep(.yeye-mascot) { display: none; }
 }
 @media (max-width: 1023px) {
   .rail-title { display: flex; align-items: center; gap: 8px; }

@@ -604,3 +604,90 @@ fn course_expression_understanding(with_chat_help: bool) {
     assert!(visible.reviews[0].feedback.is_some());
     assert_eq!(visible.reviews[0].understanding[0].evidence_ref,evidence[0].evidence_id);
 }
+
+#[test]
+fn knowledge_overview_unwraps_single_book_wrapper_and_surfaces_deep_understanding_nodes() {
+    let source = "Book Title\nChapter 1\nSection 1.1\nP1\nP2\nP3\nP4\nP5\nChapter 2\nP6";
+    let base: base_schema::ReadOnlyBase = serde_json::from_value(json!({
+        "book_id": "wrapped-book",
+        "lid_nodes": [
+            {"lid": "1", "path": [1], "kind": "chapter", "span": {"start": 0, "end": source.len()}, "children": ["1.1", "1.2"]},
+            {"lid": "1.1", "path": [1, 1], "kind": "chapter", "span": {"start": 11, "end": 47}, "children": ["1.1.1"]},
+            {"lid": "1.1.1", "path": [1, 1, 1], "kind": "section", "span": {"start": 21, "end": 47}, "children": ["1.1.1.1", "1.1.1.2", "1.1.1.3", "1.1.1.4", "1.1.1.5"]},
+            {"lid": "1.1.1.1", "path": [1, 1, 1, 1], "kind": "paragraph", "span": {"start": 33, "end": 35}, "children": []},
+            {"lid": "1.1.1.2", "path": [1, 1, 1, 2], "kind": "paragraph", "span": {"start": 36, "end": 38}, "children": []},
+            {"lid": "1.1.1.3", "path": [1, 1, 1, 3], "kind": "paragraph", "span": {"start": 39, "end": 41}, "children": []},
+            {"lid": "1.1.1.4", "path": [1, 1, 1, 4], "kind": "paragraph", "span": {"start": 42, "end": 44}, "children": []},
+            {"lid": "1.1.1.5", "path": [1, 1, 1, 5], "kind": "paragraph", "span": {"start": 45, "end": 47}, "children": []},
+            {"lid": "1.2", "path": [1, 2], "kind": "chapter", "span": {"start": 48, "end": source.len()}, "children": ["1.2.1"]},
+            {"lid": "1.2.1", "path": [1, 2, 1], "kind": "paragraph", "span": {"start": 58, "end": source.len()}, "children": []}
+        ],
+        "graph_nodes": (0..5).map(|i| json!({
+            "id": format!("claim:{i}"),
+            "name": format!("浅层论断 {i}"),
+            "type": "claim",
+            "source_lid": format!("1.1.1.{}", i + 1),
+            "occurrences": []
+        })).collect::<Vec<_>>(),
+        "graph_edges": []
+    })).unwrap();
+    let prep = tempfile::tempdir().unwrap();
+    std::fs::write(prep.path().join("source.txt"), source).unwrap();
+    std::fs::write(prep.path().join("base.json"), serde_json::to_vec(&base).unwrap()).unwrap();
+    std::fs::write(prep.path().join("discourse_index.json"), serde_json::to_vec(&json!({
+        "items": [{"lid": "1.1.1.5", "mode": "informative", "local_function": "contrast", "local_summary": "区分最优解与最优值", "relations": []}]
+    })).unwrap()).unwrap();
+    let loaded = Book::load(prep.path().to_str().unwrap()).unwrap();
+    let (_root, mut state) = fixture_with_book(true, loaded, source);
+    let reply = route(&mut state, Req { method: "POST", url: "/agent/new", body: "{}", now: "before" });
+    assert_eq!(reply.status, 200);
+
+    let words = "最优解是点，最优值是函数值";
+    let run = prepare(&mut state, words);
+    let range = EvidenceRange { start_lid: "1.1.1.5".into(), end_lid: "1.1.1.5".into(), ranges: vec![] };
+    let resolved = state.workspace.book.resolve_source(&range, "zh", None).unwrap();
+    let mut response = outcome(None);
+    response.source_bindings = vec![SourceBinding {
+        source_ref_id: "source-read".into(),
+        book_id: state.workspace.book.base.book_id.clone(),
+        publication_id: None,
+        source_revision: Some(state.workspace.book.source_fingerprint().into()),
+        evidence_range: Some(range),
+        evidence_text_digest: resolved.evidence_text_digest,
+        media: None,
+        music: None,
+        label_snapshot: resolved.label,
+        preview_snapshot: resolved.preview,
+    }];
+    finish(&mut state, &run.turn_ref, &response);
+    let binding: TeachingBinding = serde_json::from_value(run.tutor.as_ref().unwrap()["binding"].clone()).unwrap();
+    let job = state.user.learning_store().unwrap().coach_job_for_source(&binding.tutor_session_id, CoachJobOrigin::AfterTurn, &run.turn_ref.turn_id).unwrap().unwrap();
+    let reference = json!({
+        "source_id": "wrapped-book",
+        "source_revision": state.workspace.book.source_fingerprint(),
+        "publication_id": null,
+        "artifact": "discourse",
+        "entry_id": "1.1.1.5"
+    });
+    let mut value = candidate(&job);
+    value["observations"][0]["hypothesis"]["target"]["source_bindings"] = json!([{
+        "source_id": "wrapped-book",
+        "source_revision": state.workspace.book.source_fingerprint(),
+        "start_lid": "1.1.1.5",
+        "end_lid": "1.1.1.5"
+    }]);
+    value["observations"][0]["hypothesis"]["understanding"] = json!({
+        "demonstrated": ["区分了最优解与最优值"],
+        "knowledge_links": [{"reference": reference, "quote": words}]
+    });
+    let claimed = claim_exact(&state, &job);
+    commit_candidate(&state, &claimed, value);
+
+    let overview = crate::knowledge_tree::view(&state.user, &state.workspace, &json!({"node_id": "root", "overview": true})).unwrap();
+    let groups = overview["map_groups"].as_array().unwrap();
+    assert_eq!(groups[0]["topic"]["id"], "text:1.1", "single book-title wrapper text:1 should unwrap into real chapters");
+    let preview_nodes = groups[0]["nodes"].as_array().unwrap();
+    assert_eq!(preview_nodes[0]["reference"]["artifact"], "discourse");
+    assert_eq!(preview_nodes[0]["reference"]["entry_id"], "1.1.1.5", "deep discourse node with understanding must surface into top 4 preview cards");
+    assert_eq!(preview_nodes[0]["understanding"].as_array().unwrap().len(), 1);
+}

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
-import { BookOpen, Ellipsis, Focus, FolderOpen, Globe2, GraduationCap, LayoutDashboard, ListChecks, MessageSquarePlus, NotebookPen, PanelLeft, PanelTopClose, PanelTopOpen, Settings, SlidersHorizontal, Wrench, X } from '@lucide/vue';
+import { BookOpen, Cpu, Ellipsis, Focus, FolderOpen, Globe2, GraduationCap, LayoutDashboard, ListChecks, MessageSquarePlus, NotebookPen, PanelLeft, PanelRightOpen, PanelTopClose, PanelTopOpen, Settings, SlidersHorizontal, Wrench, X } from '@lucide/vue';
 import { t as uiText } from '../i18n';
 import LanguageSwitcher from './LanguageSwitcher.vue';
 import brandLogo from '../assets/brand/understand-book-logo.svg';
@@ -27,6 +27,11 @@ const props = defineProps<{
   workbenchAvailable: boolean;
   desktopHost: boolean;
   modelSettingsAvailable?: boolean;
+  modelSwitchAvailable?: boolean;
+  modelLabel?: string;
+  modelError?: boolean;
+  rightRailAvailable?: boolean;
+  rightRailOpen?: boolean;
   mobileCollapsible: boolean;
   mobileOpen: boolean;
 }>();
@@ -38,12 +43,14 @@ const emit = defineEmits<{
   (e: "open-book-home"): void;
   (e: "open-book-course"): void;
   (e: "toggle-left-rail"): void;
+  (e: "toggle-right-rail"): void;
   (e: "toggle-debug"): void;
   (e: "open-build-intent"): void;
   (e: "open-workbench"): void;
   (e: "open-board"): void;
   (e: "open-notes"): void;
   (e: "open-settings"): void;
+  (e: "open-model-settings"): void;
   (e: "close-mobile"): void;
 }>();
 
@@ -121,6 +128,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside));
       </span>
     </div>
     <div class="topbar-actions">
+      <button v-if="bookCourseAvailable && !focusReading" type="button" class="bar-icon topbar-chip topbar-course" :aria-label="uiText('本书课程')" :title="uiText('本书课程')" @click="emit('open-book-course')"><GraduationCap :size="15" aria-hidden="true" /><span>{{ uiText('本书课程') }}</span></button>
+      <button v-if="modelSwitchAvailable && !focusReading" type="button" class="bar-icon topbar-chip topbar-model" :class="{ unconfigured: !modelLabel || modelError }" :aria-label="modelLabel ? uiText('当前模型：{0}（点击切换）', [modelLabel]) : uiText('选择模型')" :title="modelLabel ? uiText('当前模型：{0}（点击切换）', [modelLabel]) : uiText('选择模型')" @click="emit('open-model-settings')"><Cpu :size="14" aria-hidden="true" /><span class="topbar-model-label">{{ modelLabel || uiText('选择模型') }}</span></button>
       <div class="tools-popover tools-surface" :class="{ 'tools-open': toolsOpen }">
         <button v-if="focusAvailable" type="button" class="bar-icon topbar-focus" :aria-label="focusLabel" :title="focusLabel" :aria-pressed="!!focusReading" @click="emit('toggle-focus')"><Focus :size="17" aria-hidden="true" /><span>{{ focusLabel }}</span></button>
         <section v-show="toolsOpen" :id="panelId" ref="panel" class="tools-popover topbar-menu" :aria-label="uiText('阅读工具')">
@@ -147,6 +156,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside));
           </div>
         </section>
       </div>
+      <button v-if="rightRailAvailable && !rightRailOpen && !focusReading" type="button" class="bar-icon topbar-chip topbar-open-assistant" :aria-label="uiText('展开问答栏')" :title="uiText('展开问答栏')" @click="emit('toggle-right-rail')"><PanelRightOpen :size="16" aria-hidden="true" /><span>{{ uiText('问答') }}</span></button>
       <button ref="toolsButton" type="button" class="bar-icon tools-toggle" :aria-label="uiText('更多阅读工具')" :title="toolsOpen ? uiText('关闭页面菜单') : uiText('更多阅读工具')" :aria-expanded="toolsOpen" :aria-controls="panelId" @click.stop="toolsOpen ? closeTools(true) : expanded = true">
         <X v-if="toolsOpen" :size="19" aria-hidden="true" /><Ellipsis v-else :size="20" aria-hidden="true" />
       </button>
@@ -181,6 +191,11 @@ button.chapter-position:hover { background: var(--surface-soft); }
 .bar-icon, .topbar-expand { display: grid; place-items: center; flex: 0 0 auto; width: 34px; height: 34px; min-height: 0; padding: 0; border: 0; border-radius: 6px; color: var(--steel); background: transparent; }
 .bar-icon:hover, .bar-icon[aria-expanded="true"] { color: var(--ink); background: var(--surface-soft); }
 .topbar-focus { display: inline-flex; justify-content: center; gap: 6px; width: auto; padding-inline: 8px; font: 13px var(--sans); white-space: nowrap; }
+.topbar-chip { display: inline-flex; align-items: center; justify-content: center; gap: 5px; width: auto; height: 28px; padding-inline: 9px; border: 1px solid var(--hairline-soft); border-radius: 999px; background: color-mix(in srgb, var(--surface-soft) 65%, transparent); color: var(--steel); font: 500 12px/1 var(--sans); white-space: nowrap; }
+.topbar-chip:hover { border-color: var(--hairline); color: var(--ink); background: var(--surface-soft); }
+.topbar-course { color: var(--brand-accent-deep); border-color: color-mix(in srgb, var(--brand-accent) 28%, var(--hairline)); }
+.topbar-model.unconfigured { color: var(--brand-accent-deep); border-color: color-mix(in srgb, var(--brand-accent) 36%, var(--hairline)); }
+.topbar-model-label { max-width: 14ch; overflow: hidden; text-overflow: ellipsis; }
 .tools-popover { position: absolute; top: calc(100% + 5px); right: 10px; width: min(260px, calc(100% - 20px)); max-height: calc(100dvh - var(--tools-offset) - 14px); overflow: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--hairline); border-radius: 11px; background: var(--reader-card); box-shadow: 0 10px 32px #34241522; }
 .tool-group { display: grid; gap: 1px; padding: 3px; }
 .tool-group + .tool-group { margin-top: 4px; border-top: 1px solid var(--hairline-soft); }
@@ -205,7 +220,7 @@ button.chapter-position:hover { background: var(--surface-soft); }
 @media (max-width: 1023px) {
   .topbar { gap: 12px; }
   .topbar-leading { gap: 12px; }
-  .topbar-expand, .tool-group > .topbar-collapse, .topbar.mobile-collapsible { display: none; }
+  .topbar-expand, .tool-group > .topbar-collapse, .topbar.mobile-collapsible, .topbar-course, .topbar-open-assistant { display: none; }
   .topbar.mobile-collapsible.mobile-open { display: flex; position: fixed; inset: env(safe-area-inset-top) 0 auto; }
   .topbar-mobile-backdrop { position: fixed; inset: 0; z-index: 69; display: block; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 0; background: #211b182b; }
   .topbar-focus span { display: none; }
@@ -214,7 +229,7 @@ button.chapter-position:hover { background: var(--surface-soft); }
 @media (max-width: 720px) {
   .topbar { gap: 6px; padding-inline: 8px; }
   .topbar-leading { gap: 4px; }
-  .topbar-signature span, .has-destinations .topbar-signature::after, .reading-progress > i { display: none; }
+  .topbar-signature span, .has-destinations .topbar-signature::after, .reading-progress > i, .topbar-model { display: none; }
   .topbar-signature img { width: 22px; height: 22px; }
   .topbar-location { justify-content: flex-start; gap: 2px; }
   .chapter-position { gap: 5px; padding: 0 3px; min-height: 44px; }

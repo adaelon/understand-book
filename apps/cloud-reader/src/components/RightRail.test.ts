@@ -56,6 +56,16 @@ it('offers an explicit presentation page switch without sending or rewriting the
   expect(toggle.attributes('disabled')).toBeDefined();
 });
 
+it('disables presentation toggle with a tooltip without occupying composer space when the model lacks vision', async () => {
+  const wrapper = mount(RightRail, { props: { ...baseProps, localPresentationAvailable: false, collapsible: true }, shallow: true });
+  expect(wrapper.get('.presentation-request').attributes('disabled')).toBeDefined();
+  expect(wrapper.get('.presentation-request').attributes('title')).toContain('演示预览需要支持图像的模型');
+  expect(wrapper.find('.presentation-request-hint').exists()).toBe(false);
+  await wrapper.get('.collapse-rail-button').trigger('click');
+  expect(wrapper.emitted('collapse')).toHaveLength(1);
+  wrapper.unmount();
+});
+
 it('allows sending an image-only video question and locks sending while an upload is in progress', async () => {
   const video = { media_id: 'v', media_revision: '1' };
   const question = { draft_id: 'image-question', publication: { book_id: 'b', publication_id: 'p' },
@@ -1121,16 +1131,6 @@ describe('answer rendering on local UI changes', () => {
 });
 
 describe("RightRail agent sources", () => {
-  it.each(["completed", "draft"])("keeps a %s table intact when sources occur inside cells", async (state) => {
-    const view = {
-      parts: [
-        { kind: "markdown" as const, text: "| 字段 | 说明 | 依据 |\n| --- | --- | --- |\n| msg | 问题 | 书中解释 " },
-        { kind: "sources" as const, source_ref_ids: ["source_ref_a"] },
-        { kind: "markdown" as const, text: " |\n| quote | 选区 | 另一处解释 " },
-        { kind: "sources" as const, source_ref_ids: ["source_ref_a", "source_ref_b"] },
-        { kind: "markdown" as const, text: " |\n| user | 身份 | 见下方说明 |" },
-      ],
-      sources: [
   it.each([false, true])('opens selected book sources without attributing them to another paragraph (one cited: %s)', async cited => {
     const outcome = sourceOutcome();
     const { parts, sources } = outcome.answer_view;
@@ -1155,6 +1155,16 @@ describe("RightRail agent sources", () => {
     } finally { wrapper.unmount(); }
   });
 
+  it.each(["completed", "draft"])("keeps a %s table intact when sources occur inside cells", async (state) => {
+    const view = {
+      parts: [
+        { kind: "markdown" as const, text: "| 字段 | 说明 | 依据 |\n| --- | --- | --- |\n| msg | 问题 | 书中解释 " },
+        { kind: "sources" as const, source_ref_ids: ["source_ref_a"] },
+        { kind: "markdown" as const, text: " |\n| quote | 选区 | 另一处解释 " },
+        { kind: "sources" as const, source_ref_ids: ["source_ref_a", "source_ref_b"] },
+        { kind: "markdown" as const, text: " |\n| user | 身份 | 见下方说明 |" },
+      ],
+      sources: [
         { source_ref_id: "source_ref_a", label: "正文 · Methods" },
         { source_ref_id: "source_ref_b", label: "正文 · Results" },
       ],

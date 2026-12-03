@@ -603,3 +603,27 @@ it('moves cloud free-reading book home and course entries into TopBar without re
   expect(topBar.props('bookHomeAvailable')).toBe(false);
   expect(topBar.props('bookCourseAvailable')).toBe(false);
 });
+
+it('keeps local free-reading clean of the course banner while exposing course and right-rail controls in TopBar', async () => {
+  const app = await start();
+  const topBar = app.getComponent({ name: 'TopBar' });
+  expect(app.find('.book-course-navigation').exists()).toBe(false);
+  expect(topBar.props('bookHomeAvailable')).toBe(false);
+  expect(topBar.props('bookCourseAvailable')).toBe(false);
+  expect(topBar.props('rightRailOpen')).toBe(true);
+
+  topBar.vm.$emit('toggle-right-rail');
+  await flushPromises();
+  expect(topBar.props('rightRailOpen')).toBe(false);
+
+  app.getComponent(coursePlayer).vm.$emit('available', true);
+  await flushPromises();
+  expect(app.find('.book-course-navigation').exists()).toBe(false);
+  expect(topBar.props('bookCourseAvailable')).toBe(true);
+
+  topBar.vm.$emit('open-book-course');
+  await flushPromises();
+  expect(app.find('.book-course-navigation').exists()).toBe(true);
+  expect(topBar.props('bookCourseAvailable')).toBe(false);
+  expect(topBar.props('rightRailOpen')).toBe(true);
+});

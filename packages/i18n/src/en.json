@@ -5131,5 +5131,14 @@
   "这条关系没有对应的原话。": "There is no matching quotation from your explanation.",
   "原书版本已变，此处保留当时的引句。": "The book has changed. The original quotation is shown here.",
   "原书版本当前不可定位，此处保留当时的引句。": "The cited version is unavailable. The original quotation is shown here.",
-  "这次对照的显示记录尚未保存。": "The record that you viewed this comparison hasn’t been saved."
+  "这次对照的显示记录尚未保存。": "The record that you viewed this comparison hasn’t been saved.",
+  "当前模型：{0}（点击切换）": "Current model: {0} (click to switch)",
+  "收起问答栏": "Hide Q&A panel",
+  "展开问答栏": "Show Q&A panel",
+  "演示预览需要支持图像的模型，可在顶部切换模型": "Presentations require an image-capable model. Switch models in the top bar.",
+  "正在整理你刚才的表达，稍候自动更新…": "Organizing your recent explanation. This page will update automatically…",
+  "有表达尚未完成整理": "Some explanations could not be organized yet",
+  "重试整理": "Retry organizing",
+  "查看全部 {0} 条记录": "View all {0} records",
+  "查看详情": "View details"
 }

@@ -104,6 +104,20 @@ fn summary_placements(
             }
             if ids.is_empty() {
                 for range in &target.source_bindings {
+                    if range.start_lid == range.end_lid {
+                        for node in index.placements(&KnowledgeReference {
+                            source_id: item.source_id.clone(),
+                            source_revision: item.source_revision.clone(),
+                            publication_id: None,
+                            artifact: "discourse".into(),
+                            entry_id: range.start_lid.clone(),
+                        }) {
+                            ids.insert(node.id.clone());
+                        }
+                    }
+                    if !ids.is_empty() {
+                        continue;
+                    }
                     let a = index.path(&format!("text:{}", range.start_lid));
                     let b = index.path(&format!("text:{}", range.end_lid));
                     if let Some(common) = a
@@ -228,10 +242,39 @@ pub(crate) fn view(
         .trim()
         .to_lowercase();
     let matches: Vec<_> = if query.is_empty() {
-        node.children
+        let direct: Vec<_> = node
+            .children
             .iter()
             .filter_map(|id| index.nodes.get(id))
-            .collect()
+            .collect();
+        // Unwrap a single book-title container at root overview so real chapters surface directly.
+        let single_wrapper = if node.id == "root" && input["overview"].as_bool() == Some(true) {
+            let text_roots: Vec<_> = direct.iter().copied().filter(|n| n.id.starts_with("text:")).collect();
+            text_roots.first().copied().filter(|w| {
+                text_roots.len() == 1
+                    && w.children
+                        .iter()
+                        .filter_map(|cid| index.nodes.get(cid))
+                        .filter(|c| matches!(c.kind.as_str(), "chapter" | "section"))
+                        .count()
+                        >= 2
+            })
+        } else {
+            None
+        };
+        if let Some(wrapper) = single_wrapper {
+            let mut expanded = Vec::new();
+            for item in direct {
+                if item.id == wrapper.id {
+                    expanded.extend(wrapper.children.iter().filter_map(|cid| index.nodes.get(cid)));
+                } else {
+                    expanded.push(item);
+                }
+            }
+            expanded
+        } else {
+            direct
+        }
     } else {
         index
             .nodes
@@ -257,16 +300,30 @@ pub(crate) fn view(
     let fruits: Vec<_> = fruits.into_iter().skip(fruit_after).take(12).collect();
     let map_groups:Vec<_> = if input["overview"].as_bool()==Some(true) {
         matches.iter().skip(after).take(12).map(|group| {
-            let mut pending=std::collections::VecDeque::from(group.children.clone());
-            let mut nodes=Vec::new();
-            if pending.is_empty() { nodes.push(decorate(group)); }
-            while let Some(id)=pending.pop_front() {
-                let Some(child)=index.nodes.get(&id) else {continue;};
+            let mut pending: std::collections::VecDeque<(usize, String)> =
+                group.children.iter().cloned().map(|id| (1, id)).collect();
+            let mut candidates: Vec<(usize, usize, &KnowledgeNode)> = Vec::new();
+            let mut ordinal = 0usize;
+            while let Some((depth, id)) = pending.pop_front() {
+                let Some(child) = index.nodes.get(&id) else { continue; };
                 if child.children.is_empty() || !matches!(child.kind.as_str(),"chapter"|"section"|"navigation"|"concepts_group"|"claims_group"|"discourse_group"|"themes") {
-                    nodes.push(decorate(child));
-                    if nodes.len()==4 {break;}
-                } else {pending.extend(child.children.clone());}
+                    candidates.push((depth, ordinal, child));
+                    ordinal += 1;
+                } else {
+                    pending.extend(child.children.iter().cloned().map(|cid| (depth + 1, cid)));
+                }
             }
+            candidates.sort_by_key(|(depth, ord, child)| {
+                let has_understanding = current_understanding.get(&child.id).is_some_and(|u| !u.is_empty());
+                let has_fruit = counts.get(&child.id).is_some_and(|c| !c.is_empty());
+                let is_current = current.contains(&child.id);
+                (!has_understanding, !has_fruit, !is_current, *depth, *ord)
+            });
+            let nodes: Vec<_> = if candidates.is_empty() {
+                vec![decorate(group)]
+            } else {
+                candidates.into_iter().take(4).map(|(_, _, child)| decorate(child)).collect()
+            };
             json!({"topic":decorate(group),"nodes":nodes})
         }).collect()
     } else {vec![]};

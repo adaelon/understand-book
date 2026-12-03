@@ -44,15 +44,29 @@ describe("TopBar", () => {
       expect(wrapper.findAll('button').some(button => button.text().includes('书籍学习首页'))).toBe(false);
       expect(wrapper.findAll('button').some(button => button.text().includes('本书课程'))).toBe(false);
       await wrapper.setProps({ bookHomeAvailable: true, bookCourseAvailable: true });
+      await wrapper.get('.topbar-course').trigger('click');
+      expect(wrapper.emitted('open-book-course')).toHaveLength(1);
       await wrapper.get('.tools-toggle').trigger('click');
       await wrapper.findAll('.topbar-menu button').find(button => button.text() === '书籍学习首页')!.trigger('click');
       expect(wrapper.emitted('open-book-home')).toHaveLength(1);
       expect(wrapper.get('.topbar-menu').isVisible()).toBe(false);
       await wrapper.get('.tools-toggle').trigger('click');
       await wrapper.findAll('.topbar-menu button').find(button => button.text() === '本书课程 →')!.trigger('click');
-      expect(wrapper.emitted('open-book-course')).toHaveLength(1);
+      expect(wrapper.emitted('open-book-course')).toHaveLength(2);
       expect(wrapper.get('.topbar-menu').isVisible()).toBe(false);
     } finally { wrapper.unmount(); }
+  });
+  it('shows compact model switch and collapsed assistant reopen entries in the top bar', async () => {
+    const wrapper = mount(TopBar, { props: { ...props, modelSwitchAvailable: true, rightRailAvailable: true, rightRailOpen: true } });
+    expect(wrapper.get('.topbar-model').text()).toBe('选择模型');
+    expect(wrapper.find('.topbar-open-assistant').exists()).toBe(false);
+    await wrapper.setProps({ modelLabel: 'deepseek-flash', rightRailOpen: false });
+    expect(wrapper.get('.topbar-model').text()).toBe('deepseek-flash');
+    await wrapper.get('.topbar-model').trigger('click');
+    expect(wrapper.emitted('open-model-settings')).toHaveLength(1);
+    await wrapper.get('.topbar-open-assistant').trigger('click');
+    expect(wrapper.emitted('toggle-right-rail')).toHaveLength(1);
+    wrapper.unmount();
   });
   it('uses the current chapter to open the outline and keeps guided learning off the toolbar', async () => {
     const wrapper = mount(TopBar, { props: { ...props, materialTitle: '一本书的完整标题' } });

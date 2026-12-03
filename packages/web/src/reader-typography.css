@@ -6,7 +6,7 @@
   --reader-size: 19px;
   --reader-leading: 1.85;
   --reader-cjk-spacing: 0.015em;
-  --reader-measure: 36em;
+  --reader-measure: 40em;
   --reader-paragraph-gap: 1.2em;
 }
 .reader-pane .prose, .source-preview-text.md {
@@ -18,7 +18,7 @@
   line-break: strict;
 }
 .reader-pane .prose {
-  width: min(var(--reader-measure), calc(100% - 72px));
+  width: min(var(--reader-measure), calc(100% - 52px));
 }
 .reader-pane { overflow-anchor: none; }
 .reader-cjk { letter-spacing: var(--reader-cjk-spacing); }

@@ -24,6 +24,7 @@ const props = withDefaults(defineProps<{
   selectionActive?: boolean;
   expanded?: boolean;
   leftCollapsed?: boolean;
+  rightCollapsed?: boolean;
   returnAvailable?: boolean;
   returnLabel?: string;
   enabled?: boolean;
@@ -39,6 +40,7 @@ const props = withDefaults(defineProps<{
   selectionActive: false,
   expanded: false,
   leftCollapsed: false,
+  rightCollapsed: false,
   returnAvailable: false,
   returnLabel: uiText('返回回答'),
   enabled: true,
@@ -240,7 +242,7 @@ defineExpose({ showReader, showAssistant, toggleOutline, toggleFocus, outlineOpe
     </div>
 
     <slot name="reader-navigation" />
-    <div class="workspace-grid" :class="{ 'left-collapsed': props.leftCollapsed }">
+    <div class="workspace-grid" :class="{ 'left-collapsed': props.leftCollapsed, 'right-collapsed': props.rightCollapsed }">
       <slot />
     </div>
 

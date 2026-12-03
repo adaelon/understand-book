@@ -241,6 +241,7 @@ pub(super) fn record(
         music_bindings: None,
         object_refs: vec![],
     };
+    let headline = target.learning_focus.clone();
     let evidence = LearningEvidence {
         evidence_id,
         action_ref: expression.event_id.clone(),
@@ -272,7 +273,36 @@ pub(super) fn record(
         block_refs: vec![],
         note_refs: vec![],
         criterion_refs: vec![],
-        understanding: Default::default(),
+        understanding: {
+            let mut demonstrated = Vec::new();
+            let mut difficulties = Vec::new();
+            let mut unconfirmed = Vec::new();
+            for item in &card.rows {
+                match item.status {
+                    TeachBackStatus::Consistent
+                    | TeachBackStatus::AlternativeValid
+                    | TeachBackStatus::Clarified => demonstrated.push(item.summary.clone()),
+                    TeachBackStatus::Divergent | TeachBackStatus::Omitted => {
+                        difficulties.push(item.summary.clone())
+                    }
+                    TeachBackStatus::UnverifiedAgainstPassage
+                    | TeachBackStatus::InsufficientBookBasis => {
+                        unconfirmed.push(item.summary.clone())
+                    }
+                }
+            }
+            memory::understanding::UnderstandingObservation {
+                learner_summary: Some(memory::understanding::LearnerUnderstandingSummary {
+                    headline,
+                    explanation: row.summary.clone(),
+                    next_step: card.follow_up.as_ref().map(|q| q.question.clone()),
+                }),
+                knowledge_links: vec![],
+                demonstrated,
+                difficulties,
+                unconfirmed,
+            }
+        },
         interpreter_version: "teach_back.v2".into(),
         correction: supersedes.as_ref().map(|_| action.user_supplement.clone()),
         corrected_at: supersedes.as_ref().map(|_| delivery.occurred_at.clone()),

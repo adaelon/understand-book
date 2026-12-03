@@ -306,7 +306,7 @@ html[data-workspace-keyboard="true"] :is(.workspace-mobile-top, .workspace-mobil
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--left-rail-width, 240px) var(--left-resizer-width, 6px) minmax(360px, 1fr) 6px var(--right-rail-width, 24rem);
+  grid-template-columns: var(--left-rail-width, 208px) var(--left-resizer-width, 6px) minmax(360px, 1fr) var(--right-resizer-width, 6px) var(--right-rail-width, 340px);
   background: var(--canvas-parchment);
 }
 .workspace-shell {
@@ -534,6 +534,9 @@ html[data-workspace-keyboard="true"] :is(.workspace-mobile-top, .workspace-mobil
 .workspace-grid.left-collapsed .left-rail {
   display: none;
 }
+.workspace-shell[data-mode="wide"] .workspace-grid.right-collapsed .right-rail:not(.fullscreen) {
+  display: none;
+}
 .resize-handle {
   min-width: 0;
   background: transparent;
@@ -567,7 +570,13 @@ html[data-workspace-keyboard="true"] :is(.workspace-mobile-top, .workspace-mobil
 }
 .resize-handle-right {
   grid-column: 4;
-  width: 6px;
+  width: var(--right-resizer-width, 6px);
+}
+.workspace-grid.right-collapsed .resize-handle-right {
+  cursor: default;
+}
+.workspace-grid.right-collapsed .resize-handle-right::before {
+  display: none;
 }
 .is-resizing-layout {
   cursor: col-resize;
@@ -634,9 +643,9 @@ html[data-workspace-keyboard="true"] :is(.workspace-mobile-top, .workspace-mobil
   .annotation-marker span { display: block; }
 }
 .prose {
-  width: min(720px, calc(100% - 4.5rem));
+  width: min(800px, calc(100% - 3.25rem));
   margin: 0 auto;
-  padding: 3.25rem 0 5rem;
+  padding: 2rem 0 4.5rem;
   color: var(--reader-body);
   font-size: 1.045rem;
   line-height: 1.74;
@@ -921,8 +930,10 @@ html[data-workspace-keyboard="true"] :is(.workspace-mobile-top, .workspace-mobil
 }
 .formula-display .formula-open,
 .formula-display-source {
+  box-sizing: border-box;
   display: block;
   width: 100%;
+  margin: 0;
 }
 .formula-display .katex-display {
   display: block;
@@ -1430,8 +1441,9 @@ input:focus {
     border-left: 0;
   }
   .workspace-shell[data-mobile-workspace="false"] .workspace-grid,
-  .workspace-shell[data-mobile-workspace="false"] .workspace-grid.left-collapsed {
-    grid-template-columns: var(--left-rail-width, 240px) var(--left-resizer-width, 6px) minmax(360px, 1fr) 6px var(--right-rail-width, 24rem);
+  .workspace-shell[data-mobile-workspace="false"] .workspace-grid.left-collapsed,
+  .workspace-shell[data-mobile-workspace="false"] .workspace-grid.right-collapsed {
+    grid-template-columns: var(--left-rail-width, 208px) var(--left-resizer-width, 6px) minmax(360px, 1fr) var(--right-resizer-width, 6px) var(--right-rail-width, 340px);
     grid-template-areas: none;
     min-width: 1024px;
     overflow: auto;
@@ -1442,6 +1454,9 @@ input:focus {
     grid-column: 1;
   }
   .workspace-shell[data-mobile-workspace="false"] .workspace-grid.left-collapsed .left-rail {
+    display: none;
+  }
+  .workspace-shell[data-mobile-workspace="false"] .workspace-grid.right-collapsed .right-rail:not(.fullscreen) {
     display: none;
   }
   .workspace-shell[data-mobile-workspace="false"] .resize-handle {

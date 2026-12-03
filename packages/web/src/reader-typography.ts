@@ -43,7 +43,7 @@ export function typographyStyle(p: ReaderTypographyPreferences) {
     '--reader-font': `"${typographyFont(p.font)}", ${p.font === 'serif' ? 'serif' : 'sans-serif'}`,
     '--reader-size': `${p.fontSizePx}px`, '--reader-leading': String(p.lineHeight),
     '--reader-cjk-spacing': latin ? '0em' : `${p.cjkLetterSpacingEm}em`,
-    '--reader-measure': latin ? `${{ narrow: 60, standard: 68, wide: 75 }[p.measure]}ch` : `${{ narrow: 32, standard: 36, wide: 38 }[p.measure]}em`,
+    '--reader-measure': latin ? `${{ narrow: 60, standard: 72, wide: 82 }[p.measure]}ch` : `${{ narrow: 32, standard: 40, wide: 46 }[p.measure]}em`,
     '--reader-paragraph-gap': latin ? '1.15em' : '1.2em',
   };
 }
