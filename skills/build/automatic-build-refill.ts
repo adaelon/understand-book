@@ -9,7 +9,7 @@ const control = z.object({
   version: z.literal("automatic_build_refill_request.v1"),
   invocation_ref: ref,
   capacity_limit: z.number().int().min(0).max(AUTOMATIC_BUILD_MAX_WORKERS),
-  live_by_slot: z.record(z.string(), owned),
+  live_by_slot: z.record(ref, owned),
   completed_refs: z.array(ref),
   terminal_children: z.array(ref),
 }).passthrough(); // Remaining fields use the existing strict build.step validator.
@@ -33,6 +33,8 @@ export class AutomaticBuildRefillRequestError extends Error {
 /** One control operation: consume terminals, release ownership, count capacity, then step. */
 interface RefillEngine {
   validateStep: (request: unknown) => AutomaticBuildStepRequestV1;
+  validateHandoffRef?: (ref: string) => void;
+  validateSlotKey?: (slot: string) => void;
   maxParallel: (invocationRef: string) => number;
   timing?: AutomaticBuildRefillTimingObserver;
   step: (request: AutomaticBuildStepRequestV1, liveHandoffRefs?: string[], completedHandoffRefs?: string[]) => AutomaticBuildStepResponseV1 | Promise<AutomaticBuildStepResponseV1>;
@@ -46,6 +48,11 @@ export function automaticBuildRefill(value: unknown, engine: RefillEngine): Auto
     parsed = control.parse(value);
     const { version, capacity_limit, live_by_slot, completed_refs, terminal_children, ...fields } = parsed;
     request = engine.validateStep({ ...fields, version: "automatic_build_step_request.v1", available_agent_slots: 0 });
+    for (const [slot, entry] of Object.entries(live_by_slot)) {
+      engine.validateSlotKey?.(slot);
+      engine.validateHandoffRef?.(entry.opaque_handoff_ref);
+    }
+    for (const completedRef of completed_refs) engine.validateHandoffRef?.(completedRef);
   } catch (error) {
     throw new AutomaticBuildRefillRequestError(error);
   }

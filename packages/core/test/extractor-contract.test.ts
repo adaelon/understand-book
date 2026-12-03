@@ -378,6 +378,19 @@ describe("automatic build extractor contracts", () => {
     }, { allowed_evidence_lids: ["3.1", "3.2"], formula_lids: [] })).toMatchObject({
       discourse_items: [{ lid: "3.1" }],
     });
+
+    const formulaDiagnostic = diagnosticOf(() => parseExtractorCandidate("profile_sidecar", {
+      formula_semantics: [{
+        formula_lid: "3.2",
+        composition: { source_lid: "3.2", terms: ["x"], meaning: "说明", evidence_lids: ["3.1", "3.2"] },
+      }],
+    }, { allowed_evidence_lids: ["3.1", "3.2"], formula_lids: ["3.2"] }));
+    expect(formulaDiagnostic).toMatchObject({
+      code: "evidence_out_of_scope",
+      json_pointer: "/formula_semantics/0/composition/evidence_lids",
+      expected: "subset of /formula_semantics/0/formula_lid + /formula_semantics/0/context_lids (all within input visible_lids)",
+      evidence_violation: { kind: "out_of_scope", offending_lids: ["3.1"], allowed_lids: ["3.2"] },
+    });
   });
 
   it("renders the profile-sidecar local summary limit into the generated model contract", () => {

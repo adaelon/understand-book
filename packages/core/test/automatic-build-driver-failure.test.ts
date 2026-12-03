@@ -8,7 +8,13 @@ import * as os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AutomaticBuildDispatchSettledError } from "../src/automatic-build-dispatch-runtime";
-import { automaticBuildDriverFailureResponse, runAutomaticBuildDriverCommand } from "../../../skills/build/automatic-build-driver";
+import {
+  automaticBuildDriverFailureResponse,
+  createAutomaticBuildInvocation,
+  runAutomaticBuildDriverCommand,
+  runAutomaticBuildDriverCommandWithPreparation,
+} from "../../../skills/build/automatic-build-driver";
+import { confirmedStandardBuildPlan } from "./helpers/confirmed-build-plan";
 import { resolveAutomaticBuildExecutorRegistryRoot } from "../src/automatic-build-executor-session";
 import { AutomaticBuildSourceConflictError } from "../src/build-orchestrator";
 
@@ -135,7 +141,14 @@ describe("build driver failure boundary", () => {
       expect(JSON.stringify(response)).toContain("confirmed plan");
     });
 
-  it.each([{ capacity_limit: "3" }, { open_call_correction: "double-serialized" }])(
+  it.each([
+    { capacity_limit: "3" },
+    { open_call_correction: "double-serialized" },
+    { live_by_slot: { [`abdispatchslot1_${"a".repeat(64)}`]: { child: "child-1", opaque_handoff_ref: `abhandoff1_${"a".repeat(63)}` } } },
+    { live_by_slot: { [`abdispatchslot1_${"a".repeat(63)}`]: { child: "child-1", opaque_handoff_ref: `abhandoff1_${"a".repeat(64)}` } } },
+    { live_by_slot: { "": { child: "child-1", opaque_handoff_ref: `abhandoff1_${"a".repeat(64)}` } } },
+    { completed_refs: [`abhandoff1_${"a".repeat(63)}`] },
+  ])(
     "rejects malformed refill control before reading invocation state: %j", (invalid) => {
       const directory = mkdtempSync(path.join(tmpdir(), "build-refill-request-"));
       const registry = path.join(directory, "untouched-registry");
@@ -149,6 +162,96 @@ describe("build driver failure boundary", () => {
       expect(response).toMatchObject({ version: "automatic_build_request_error.v1", code: "invalid_refill_request" });
       expect(existsSync(registry)).toBe(false);
     });
+
+  it("rejects a truncated live_by_slot handoff ref against an existing Codex invocation as invalid_refill_request without writing diagnostics", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "build-refill-truncated-ref-"));
+    const registry = path.join(root, "registry");
+    vi.stubEnv("UNDERSTAND_BOOK_AUTOMATIC_BUILD_DRIVER_ROOT", registry);
+    const source = path.join(root, "book.md");
+    writeFileSync(source, "# Guide\n\nParagraph 1 explains a concrete concept with clear evidence.\n");
+    const planFile = path.join(root, "plan.json");
+    writeFileSync(planFile, JSON.stringify(confirmedStandardBuildPlan(source, root)));
+    const invocation = createAutomaticBuildInvocation({
+      version: "automatic_build_invocation_create.v1", target_input: source, root_dir: root,
+      build_plan_path: planFile, quality_profile: "full", max_parallel: 8, created_at: new Date().toISOString(),
+    });
+    let response: unknown;
+    try {
+      response = await runAutomaticBuildDriverCommandWithPreparation({
+        version: "automatic_build_refill_request.v1",
+        invocation_ref: invocation.invocation_ref,
+        capacity_limit: 8,
+        live_by_slot: {
+          [`abdispatchslot1_${"a".repeat(64)}`]: {
+            child: "child-truncated",
+            opaque_handoff_ref: `abhandoff1_${"a".repeat(63)}`,
+          },
+        },
+        completed_refs: [],
+        terminal_children: [],
+      });
+    } catch (error) {
+      response = automaticBuildDriverFailureResponse(error);
+    }
+    expect(response).toMatchObject({
+      version: "automatic_build_request_error.v1",
+      code: "invalid_refill_request",
+      request_version: "automatic_build_refill_request.v1",
+    });
+    expect(existsSync(path.join(registry, "diagnostics"))).toBe(false);
+    expect(existsSync(path.join(registry, "worker-scheduler"))).toBe(false);
+  });
+
+  it("rejects malformed async build.step requests before reading invocation state or acquiring the worker lock", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "build-step-async-validation-"));
+    const untouchedRegistry = path.join(root, "untouched-registry");
+    vi.stubEnv("UNDERSTAND_BOOK_AUTOMATIC_BUILD_DRIVER_ROOT", untouchedRegistry);
+    let badInvocationResponse: unknown;
+    try {
+      badInvocationResponse = await runAutomaticBuildDriverCommandWithPreparation({
+        version: "automatic_build_step_request.v1",
+        invocation_ref: `abinv1_${"b".repeat(63)}`,
+        available_agent_slots: 3,
+      });
+    } catch (error) {
+      badInvocationResponse = automaticBuildDriverFailureResponse(error);
+    }
+    expect(badInvocationResponse).toMatchObject({
+      version: "automatic_build_request_error.v1",
+      code: "invalid_step_request",
+      request_version: "automatic_build_step_request.v1",
+    });
+    expect(existsSync(untouchedRegistry)).toBe(false);
+
+    const registry = path.join(root, "registry");
+    vi.stubEnv("UNDERSTAND_BOOK_AUTOMATIC_BUILD_DRIVER_ROOT", registry);
+    const source = path.join(root, "book.md");
+    writeFileSync(source, "# Guide\n\nParagraph 1 explains a concrete concept with clear evidence.\n");
+    const planFile = path.join(root, "plan.json");
+    writeFileSync(planFile, JSON.stringify(confirmedStandardBuildPlan(source, root)));
+    const invocation = createAutomaticBuildInvocation({
+      version: "automatic_build_invocation_create.v1", target_input: source, root_dir: root,
+      build_plan_path: planFile, quality_profile: "full", max_parallel: 8, created_at: new Date().toISOString(),
+    });
+    let badObservationResponse: unknown;
+    try {
+      badObservationResponse = await runAutomaticBuildDriverCommandWithPreparation({
+        version: "automatic_build_step_request.v1",
+        invocation_ref: invocation.invocation_ref,
+        available_agent_slots: 3,
+        bootstrap_failure: { opaque_handoff_ref: `abhandoff1_${"c".repeat(63)}` },
+      });
+    } catch (error) {
+      badObservationResponse = automaticBuildDriverFailureResponse(error);
+    }
+    expect(badObservationResponse).toMatchObject({
+      version: "automatic_build_request_error.v1",
+      code: "invalid_step_request",
+      request_version: "automatic_build_step_request.v1",
+    });
+    expect(existsSync(path.join(registry, "diagnostics"))).toBe(false);
+    expect(existsSync(path.join(registry, "worker-scheduler"))).toBe(false);
+  });
   const correction = {
     version: "automatic_build_open_call_correction.v1",
     issued_handoff_ref: `abhandoff1_${"a".repeat(64)}`,

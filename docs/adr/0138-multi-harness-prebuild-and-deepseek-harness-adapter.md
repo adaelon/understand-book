@@ -5,6 +5,8 @@
 
 实施与验收：[切片方案-多Harness预构建与DeepSeekHarness适配](../切片方案-多Harness预构建与DeepSeekHarness适配.md)。
 
+2026-11-27 补记。标准书籍的 Codex 插件路径沿用本决策的推理归属。宿主提供模型与原生执行器，Build Engine 按论证组包并逐项验收。每次启动从原稿全量构建。[ADR-0195](0195-argument-scoped-batched-extraction.md)
+
 继承 ADR-0084、ADR-0101 的 harness 推理所有权，ADR-0114 至 ADR-0117 的执行器传输、连接与恢复边界，以及 ADR-0121、ADR-0125、ADR-0126、ADR-0128 的生命周期和有界纠错规则。将 ADR-0115 的共享注册拓扑明确限定为 **Codex 适配事实**，不强制其他宿主复制它；Codex 已接受的安全边界不被本次追溯改写。
 
 ## 阅读说明与依据范围

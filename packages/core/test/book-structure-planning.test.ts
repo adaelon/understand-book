@@ -1,12 +1,16 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { acceptStructureOutline, applyStructureOutlineThemeAction, applyStructureChapterAction, newStructureChapterWork, structureChapterInput, reviseStructureChapterWork, continueStructureChapterSelection,
-  type StructureOutlineInput, type StructureChapterContext } from "../src/book-structure-planning";
+  type StructureOutlineInput, type StructureChapterContext, type StructureChapterWork } from "../src/book-structure-planning";
 import { collectStructureCandidates } from "../src/book-structure-candidates";
 import { renderStructurePlanningInput } from "../src/model-input-renderer";
 import { estimateTokens } from "../src/window";
 import { createCandidateTransportContract, CODEX_EXECUTOR_TRANSPORT_PROFILE_V2 } from "../src/executor-transport";
-import { acceptStructureOrganizationAction, fitStructureOrganizationExecution, structureOrganizationContracts } from "../src/book-structure-organization";
+import { acceptStructureOrganizationAction, fitStructureOrganizationExecution, requestStructureChapterSelectionContinuation, routeStructureOrganization, structureOrganizationContracts } from "../src/book-structure-organization";
+import { CODEX_BUILD_EXECUTION_PROFILE_V1 } from "../src/build-execution-profile";
+import { readBookStructureOrganizationState, writeIssuedBookStructureCandidate } from "../src/book-structure-generation";
 import { createBookStructureExecutionContractsV2, BOOK_STRUCTURE_EXECUTION_PROMPTS_V2 } from "../src/book-structure";
 import { resolveContentProfile } from "../src/content-profile";
 import { ExtractorContractError, automaticBuildFailureDiagnosticFromWriterError, isAutomaticBuildCorrectableCandidateFailure } from "../src/extractor-contract";
@@ -340,4 +344,404 @@ describe("BSR2 outline and chapter selection", () => {
     expect(typeof prepareChapterExperiment).toBe("function");
     expect(typeof chapterExperimentCli).toBe("function");
   });
+  it("compacts oversized browsing ledgers on multi-thousand-candidate chapters while keeping full 64-item pages and scaling action budget past 128", () => {
+    const { outlineInput, context } = fixture(2500);
+    context.candidate_index_page_size = 64;
+    context.source_index_page_size = 64;
+    context.catalog.candidates.forEach((c, i) => {
+      c.ref = `10:fragment:${String(i).padStart(4, "0")}:core-slice:0001#grounded-stop-mechanism-${i}`;
+    });
+    const refs = context.catalog.candidates.map(c => c.ref);
+    let work = continueStructureChapterSelection(newStructureChapterWork("10"), {
+      id: "chapter-parts-0",
+      unit_lid: "10",
+      from_action_ordinal: 0,
+      issue: "Stage references in bounded parts",
+    });
+    work.offset = 896;
+    work.seen_refs = refs.slice(0, 896);
+    work.selection_draft!.accepted_stop_refs = refs.slice(0, 200);
+    work.selection_draft!.show_index = true;
+    const contract = structureOrganizationContracts(createBookStructureExecutionContractsV2({
+      profile: resolveContentProfile("technical_learning"),
+      quality_profile: "full",
+      prompts: BOOK_STRUCTURE_EXECUTION_PROMPTS_V2,
+    }).stitch_fragment).structure_chapter_selection;
+    const fitted = fitStructureOrganizationExecution({
+      contract,
+      transport_profile: CODEX_EXECUTOR_TRANSPORT_PROFILE_V2,
+      budget: {
+        stage_body_limit_tokens: 20000,
+        executor_context_floor_tokens: 32768,
+        output_reserve_tokens: 3500,
+        max_candidate_tokens: Math.min(3500, createCandidateTransportContract(CODEX_EXECUTOR_TRANSPORT_PROFILE_V2).candidate_value_max_estimated_tokens),
+        safety_margin_tokens: 512,
+      },
+      packet: {
+        version: "book_structure_organization_input.v1",
+        phase: "chapter",
+        work,
+        context,
+        body: structureChapterInput(work, context),
+        reference_scope: { unit_lids: ["10"], dependency_target_lids: [], evidence_by_unit: {} },
+      },
+    });
+    expect(fitted.evaluation.status).toBe("within_limit");
+    const delivered = JSON.parse(fitted.rendered).input;
+    expect(delivered.index.items).toHaveLength(64);
+    expect(delivered.seen_refs).toEqual(refs.slice(896 - 128, 896));
+    expect(delivered.seen_refs_summary).toMatchObject({
+      total_seen: 896,
+      chapter_total: 2500,
+      all_candidates_browsed: false,
+      omitted_earlier_seen_count: 768,
+    });
+    expect(delivered.selection_submission.accepted_stop_refs).toEqual(refs.slice(0, 200));
+
+    // Also verify routeStructureOrganization allows >128 actions on a 2500-candidate chapter
+    // and replays legacy non-compacted shrunk-page receipts seamlessly before issuing compact full pages.
+    const root = mkdtempSync(path.join(tmpdir(), "ub-large-chapter-org-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const target = {
+      kind: "source_file" as const,
+      book_id: "large-book",
+      profile_id: "technical_learning" as const,
+      root_dir: root,
+      workspace_dir: root,
+      source_path: path.join(root, "source.txt"),
+      target_ref: {
+        version: "build_target_ref.v2" as const,
+        workspace_dir: root,
+        book_id: "large-book",
+        profile_id: "technical_learning" as const,
+        input_fingerprint: "a".repeat(64),
+      },
+    };
+    const contracts = structureOrganizationContracts(createBookStructureExecutionContractsV2({
+      profile: resolveContentProfile("technical_learning"),
+      quality_profile: "full",
+      prompts: BOOK_STRUCTURE_EXECUTION_PROMPTS_V2,
+    }).stitch_fragment);
+    const provenance = {
+      executor: "bsr5-fixture",
+      attempt: 1,
+      generated_at: "2026-12-02T00:00:00.000Z",
+    };
+    requestStructureChapterSelectionContinuation(root, {
+      id: "chapter-parts-0",
+      unit_lid: "10",
+      from_action_ordinal: 0,
+      issue: "Stage references in bounded parts",
+    });
+    const routeOnce = () => routeStructureOrganization({
+      target,
+      execution_profile: CODEX_BUILD_EXECUTION_PROFILE_V1,
+      contracts,
+      outline: outlineInput,
+      context: { catalog: context.catalog, titles: context.titles, excerpts: context.excerpts },
+    });
+    // Commit outline first
+    let routed = routeOnce();
+    writeIssuedBookStructureCandidate({
+      target,
+      task: routed.tasks.find(t => t.descriptor.work_unit_id === routed.pending[0])!,
+      candidate: context.outline,
+      provenance,
+    });
+    // Drive >135 chapter actions (browse + periodic select_stops + inspect + select)
+    let totalChapterActions = 0;
+    for (let stepIdx = 0; stepIdx < 240; stepIdx++) {
+      routed = routeOnce();
+      expect(routed.blocked).toBeUndefined();
+      const pendingId = routed.pending[0];
+      if (!pendingId || !pendingId.startsWith("structure:chapter:10:")) break;
+      const task = routed.tasks.find(t => t.descriptor.work_unit_id === pendingId)!;
+      const body = JSON.parse(JSON.stringify((task.input as { body: any }).body));
+      let action: unknown;
+      if (body.index.next_offset !== null) {
+        // Interleave 3 select_stops actions per browse page across the first 35 pages so total actions > 135 (> 128)
+        if (stepIdx < 140 && stepIdx % 4 !== 0) {
+          const candidatePool = (task.input as { work: { seen_refs: string[] } }).work.seen_refs
+            .filter(r => !body.selection_submission.accepted_stop_refs.includes(r));
+          const pick = candidatePool[0] ?? body.index.items?.[0]?.ref;
+          if (pick && !body.selection_submission.accepted_stop_refs.includes(pick)
+            && (task.input as { work: { seen_refs: string[] } }).work.seen_refs.includes(pick)) {
+            action = { kind: "select_stops", refs: [pick] };
+          } else {
+            action = { kind: "browse", offset: body.index.next_offset };
+          }
+        } else {
+          expect(body.index.items.length).toBe(Math.min(64, 2500 - body.index.offset));
+          action = { kind: "browse", offset: body.index.next_offset };
+        }
+      } else if (!body.previously_delivered_evidence_lids.length && !body.inspected.length) {
+        action = { kind: "inspect", refs: [refs[0]] };
+      } else if (!body.selection_submission.accepted_stop_refs.length) {
+        action = { kind: "select_stops", refs: [refs[0]] };
+      } else {
+        action = {
+          kind: "select",
+          selection: {
+            unit_lid: "10",
+            role: "application",
+            summary: context.catalog.candidates[0].reason,
+            macro_stop_refs: [body.selection_submission.accepted_stop_refs[0]],
+          },
+        };
+      }
+      writeIssuedBookStructureCandidate({ target, task, candidate: action, provenance });
+      totalChapterActions++;
+    }
+    expect(totalChapterActions).toBeGreaterThan(130);
+    routed = routeOnce();
+    expect(routed.blocked).toBeUndefined();
+    expect(routed.progress.chapters.done).toBe(1);
+  }, 60000);
+  it("replays accepted legacy shrunk-page chapter receipts before switching pending steps to compact-ledger full pages", () => {
+    const { outlineInput, context } = fixture(1200);
+    context.catalog.candidates.forEach((c, i) => {
+      c.ref = `10:fragment:${String(i).padStart(4, "0")}:core-slice:0001#grounded-stop-mechanism-${i}`;
+    });
+    const refs = context.catalog.candidates.map(c => c.ref);
+    const root = mkdtempSync(path.join(tmpdir(), "ub-legacy-replay-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const target = {
+      kind: "source_file" as const,
+      book_id: "legacy-replay",
+      profile_id: "technical_learning" as const,
+      root_dir: root,
+      workspace_dir: root,
+      source_path: path.join(root, "source.txt"),
+      target_ref: {
+        version: "build_target_ref.v2" as const,
+        workspace_dir: root,
+        book_id: "legacy-replay",
+        profile_id: "technical_learning" as const,
+        input_fingerprint: "c".repeat(64),
+      },
+    };
+    const contracts = structureOrganizationContracts(createBookStructureExecutionContractsV2({
+      profile: resolveContentProfile("technical_learning"),
+      quality_profile: "full",
+      prompts: BOOK_STRUCTURE_EXECUTION_PROMPTS_V2,
+    }).stitch_fragment);
+    const provenance = {
+      executor: "bsr5-fixture",
+      attempt: 1,
+      generated_at: "2026-12-02T00:00:00.000Z",
+    };
+    requestStructureChapterSelectionContinuation(root, {
+      id: "chapter-parts-0",
+      unit_lid: "10",
+      from_action_ordinal: 0,
+      issue: "Stage references in bounded parts",
+    });
+    const routeWith = (allowLedgerCompaction?: boolean) => routeStructureOrganization({
+      target,
+      execution_profile: CODEX_BUILD_EXECUTION_PROFILE_V1,
+      contracts,
+      outline: outlineInput,
+      context: { catalog: context.catalog, titles: context.titles, excerpts: context.excerpts },
+      ...(allowLedgerCompaction === false ? { legacy_uncompacted_chapter_ledger: true } : {}),
+    } as Parameters<typeof routeStructureOrganization>[0]);
+    let routed = routeWith(false);
+    writeIssuedBookStructureCandidate({
+      target,
+      task: routed.tasks.find(t => t.descriptor.work_unit_id === routed.pending[0])!,
+      candidate: context.outline,
+      provenance,
+    });
+    // Advance under legacy uncompacted fitting until page size shrinks well below 64 (seen_refs > 800)
+    let legacyShrunkAccepted = false;
+    for (let i = 0; i < 40; i++) {
+      routed = routeWith(false);
+      const pendingId = routed.pending[0]!;
+      const task = routed.tasks.find(t => t.descriptor.work_unit_id === pendingId)!;
+      const body = (task.input as { body: any }).body;
+      if (body.seen_refs.length >= 800 && body.index.items.length < 32) {
+        writeIssuedBookStructureCandidate({
+          target,
+          task,
+          candidate: { kind: "browse", offset: body.index.next_offset },
+          provenance,
+        });
+        legacyShrunkAccepted = true;
+        break;
+      }
+      const candidateRefs = refs.slice(i * 4, i * 4 + 4).filter(r => body.seen_refs.includes(r) && !body.selection_submission.accepted_stop_refs.includes(r));
+      const nextAction = i % 3 === 1 && candidateRefs.length
+        ? { kind: "select_stops", refs: candidateRefs }
+        : { kind: "browse", offset: body.index.next_offset };
+      writeIssuedBookStructureCandidate({
+        target,
+        task,
+        candidate: nextAction,
+        provenance,
+      });
+    }
+    expect(legacyShrunkAccepted).toBe(true);
+    const acceptedCountBefore = routed.tasks.length;
+    // Now switch to default (compact-enabled) router: all accepted legacy steps must replay cleanly,
+    // and the next pending step must immediately restore a full 64-item page!
+    const resumed = routeWith(true);
+    expect(resumed.tasks.length).toBe(acceptedCountBefore + 1);
+    const nextPending = resumed.tasks.find(t => t.descriptor.work_unit_id === resumed.pending[0])!;
+    const resumedBody = (nextPending.input as { body: any }).body;
+    expect(resumedBody.index.items.length).toBe(64);
+    expect(resumedBody.seen_refs_summary.total_seen).toBeGreaterThanOrEqual(800);
+  }, 60000);
+  it("compacts oversized staged accepted_stop_refs while keeping 64-item pages, seen_only replay, and full final selection", () => {
+    const { outlineInput, context } = fixture(2500);
+    context.catalog.candidates.forEach((c, i) => {
+      c.ref = `10:fragment:${String(i).padStart(4, "0")}:core-slice:0001#grounded-stop-mechanism-condition-${i}`;
+    });
+    const refs = context.catalog.candidates.map(c => c.ref);
+    const root = mkdtempSync(path.join(tmpdir(), "ub-accepted-stops-scale-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const target = {
+      kind: "source_file" as const,
+      book_id: "accepted-stops-scale",
+      profile_id: "technical_learning" as const,
+      root_dir: root,
+      workspace_dir: root,
+      source_path: path.join(root, "source.txt"),
+      target_ref: {
+        version: "build_target_ref.v2" as const,
+        workspace_dir: root,
+        book_id: "accepted-stops-scale",
+        profile_id: "technical_learning" as const,
+        input_fingerprint: "d".repeat(64),
+      },
+    };
+    const contracts = structureOrganizationContracts(createBookStructureExecutionContractsV2({
+      profile: resolveContentProfile("technical_learning"),
+      quality_profile: "full",
+      prompts: BOOK_STRUCTURE_EXECUTION_PROMPTS_V2,
+    }).stitch_fragment);
+    const provenance = {
+      executor: "bsr5-fixture",
+      attempt: 1,
+      generated_at: "2026-12-03T00:00:00.000Z",
+    };
+    requestStructureChapterSelectionContinuation(root, {
+      id: "chapter-parts-0",
+      unit_lid: "10",
+      from_action_ordinal: 0,
+      issue: "Stage references in bounded parts",
+    });
+    const routeMode = (mode?: "full" | "seen_only" | "none") => routeStructureOrganization({
+      target,
+      execution_profile: CODEX_BUILD_EXECUTION_PROFILE_V1,
+      contracts,
+      outline: outlineInput,
+      context: { catalog: context.catalog, titles: context.titles, excerpts: context.excerpts },
+      ...(mode ? { chapter_ledger_compaction: mode } : {}),
+    } as Parameters<typeof routeStructureOrganization>[0]);
+
+    let routed = routeMode("seen_only");
+    writeIssuedBookStructureCandidate({
+      target,
+      task: routed.tasks.find(t => t.descriptor.work_unit_id === routed.pending[0])!,
+      candidate: context.outline,
+      provenance,
+    });
+
+    // Simulate 3e3c1a56: under seen_only compaction, accumulate >750 accepted_stop_refs until page size shrinks < 64
+    let seenOnlyShrunk = false;
+    let stagedTotal = 0;
+    for (let step = 0; step < 90; step++) {
+      routed = routeMode("seen_only");
+      const pendingId = routed.pending[0]!;
+      const task = routed.tasks.find(t => t.descriptor.work_unit_id === pendingId)!;
+      const work = (task.input as { work: { seen_refs: string[]; selection_draft?: { accepted_stop_refs: string[] } } }).work;
+      const body = (task.input as { body: any }).body;
+      const acceptedSet = new Set(work.selection_draft?.accepted_stop_refs ?? []);
+      const unstagedSeen = work.seen_refs.filter(r => !acceptedSet.has(r));
+      if (stagedTotal >= 750 && body.index.items.length > 0 && body.index.items.length < 64 && body.index.next_offset !== null) {
+        writeIssuedBookStructureCandidate({
+          target,
+          task,
+          candidate: { kind: "browse", offset: body.index.next_offset },
+          provenance,
+        });
+        seenOnlyShrunk = true;
+        break;
+      }
+      if (unstagedSeen.length >= 44 && stagedTotal < 960) {
+        const batch = unstagedSeen.slice(0, 44);
+        writeIssuedBookStructureCandidate({
+          target,
+          task,
+          candidate: { kind: "select_stops", refs: batch },
+          provenance,
+        });
+        stagedTotal += batch.length;
+      } else if (body.index.next_offset !== null) {
+        writeIssuedBookStructureCandidate({
+          target,
+          task,
+          candidate: { kind: "browse", offset: body.index.next_offset },
+          provenance,
+        });
+      } else {
+        break;
+      }
+    }
+    expect(seenOnlyShrunk).toBe(true);
+    const acceptedSeenOnlyTasks = routed.tasks.length;
+
+    // Switch to default ("full") mode: all seen_only receipts must replay cleanly AND pending step restores 64 items/page!
+    routed = routeMode();
+    expect(routed.blocked).toBeUndefined();
+    expect(routed.tasks.length).toBe(acceptedSeenOnlyTasks + 1);
+    const resumedTask = routed.tasks.find(t => t.descriptor.work_unit_id === routed.pending[0])!;
+    const resumedBody = (resumedTask.input as { body: any }).body;
+    expect(resumedBody.index.items.length).toBe(64);
+    expect(resumedBody.selection_submission.accepted_stop_refs.length).toBeLessThanOrEqual(128);
+    expect(resumedBody.selection_submission.accepted_stop_refs_summary.total_accepted).toBe(stagedTotal);
+
+    // Continue staging up to >1,250 accepted_stop_refs (which alone would exceed 20,000 tokens uncompacted) and finish chapter!
+    for (let step = 0; step < 120; step++) {
+      routed = routeMode();
+      expect(routed.blocked).toBeUndefined();
+      const pendingId = routed.pending[0];
+      if (!pendingId || !pendingId.startsWith("structure:chapter:10:")) break;
+      const task = routed.tasks.find(t => t.descriptor.work_unit_id === pendingId)!;
+      const work = (task.input as { work: { seen_refs: string[]; selection_draft?: { accepted_stop_refs: string[] } } }).work;
+      const body = (task.input as { body: any }).body;
+      const acceptedSet = new Set(work.selection_draft?.accepted_stop_refs ?? []);
+      const unstagedSeen = work.seen_refs.filter(r => !acceptedSet.has(r));
+      let action: unknown;
+      if (stagedTotal < 1260 && unstagedSeen.length >= 40) {
+        const batch = unstagedSeen.slice(0, 40);
+        action = { kind: "select_stops", refs: batch };
+        stagedTotal += batch.length;
+      } else if (body.index.next_offset !== null) {
+        expect(body.index.items.length).toBe(Math.min(64, 2500 - body.index.offset));
+        action = { kind: "browse", offset: body.index.next_offset };
+      } else if (!body.previously_delivered_evidence_lids.length && !body.inspected.length) {
+        action = { kind: "inspect", refs: [refs[0]] };
+      } else {
+        const shownAccepted: string[] = body.selection_submission.accepted_stop_refs;
+        expect(shownAccepted.length).toBeLessThanOrEqual(128);
+        action = {
+          kind: "select",
+          selection: {
+            unit_lid: "10",
+            role: "application",
+            summary: context.catalog.candidates[0].reason,
+            macro_stop_refs: [shownAccepted[0], shownAccepted[Math.floor(shownAccepted.length / 2)], shownAccepted[shownAccepted.length - 1]],
+          },
+        };
+      }
+      writeIssuedBookStructureCandidate({ target, task, candidate: action, provenance });
+    }
+    expect(stagedTotal).toBeGreaterThanOrEqual(1260);
+    routed = routeMode();
+    expect(routed.blocked).toBeUndefined();
+    expect(routed.progress.chapters.done).toBe(1);
+    const finalChapterTask = [...routed.tasks].reverse().find(t => t.descriptor.work_unit_id.startsWith("structure:chapter:10:"))!;
+    const finalState = readBookStructureOrganizationState(target, finalChapterTask) as StructureChapterWork;
+    expect(finalState.result?.selection.accepted_stop_refs.length).toBe(stagedTotal);
+  }, 60000);
 });

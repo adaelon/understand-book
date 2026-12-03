@@ -498,7 +498,7 @@ export function computeProfileSidecarCandidateStatus(input: {
 }
 
 export function buildProfileSidecarSemanticArtifact(
-  packet: ProfileSidecarSemanticPacketV2,
+  packet: Pick<ProfileSidecarSemanticPacketV2, "unit_kind" | "input_hash" | "discourse_lids" | "formula_lids" | "math_anchor_lids" | "visible_lids">,
   output: ProfileSidecarExtractionOutput,
   source?: MathStructureSource,
 ): ProfileSidecarArtifact {

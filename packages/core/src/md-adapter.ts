@@ -222,6 +222,12 @@ function projectRootNode(
     const raw = source.slice(span.start, span.end);
     const image = parseImageSource(raw);
     if (image) return [sourceBlock(source, span, { assetKind: "image", image })];
+    const link = node.children.length === 1 ? node.children[0] : undefined;
+    const thumbnail = link?.type === "link" && link.children.length === 1 ? link.children[0] : undefined;
+    // The outer link already owns a paragraph LID. Attach the local asset to that same span.
+    if (thumbnail?.type === "image") {
+      return [sourceBlock(source, span, { image: { src: thumbnail.url, alt: thumbnail.alt ?? "" } })];
+    }
     return projectInlineMathContainer(node, source, proposals);
   }
   if (node.type === "image") {

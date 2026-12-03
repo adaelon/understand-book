@@ -1,0 +1,16 @@
+{
+  "name": "understand-book",
+  "displayName": "Understand Book Maintenance",
+  "version": "0.1.0",
+  "description": "Operator local build and maintenance plugin for Understand Book: prebuild books, papers, and courses with the deterministic Build Engine and isolated executor subagents.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Understand Book contributors"
+  },
+  "repository": "https://github.com/adaelon/understand-book",
+  "suggestedPrompts": [
+    "Use understand-book-build to prepare a standard prebuild plan for a local Markdown or EPUB book",
+    "Use understand-book-build to teach one trial lesson from an already-built book workspace",
+    "Use understand-book-read to start the local Reader web server for a built book directory"
+  ]
+}

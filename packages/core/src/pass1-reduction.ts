@@ -805,6 +805,12 @@ function gateOutput(output: Pass1Output, evidenceLids: string[]): Pass1Output {
   return { nodes: gated.nodes, edges: gated.edges };
 }
 
+export function parsePass1WindowCandidate(candidate: unknown, evidenceLids: string[]): Pass1Output {
+  const output = parseClosed<Pass1Output>(pass1OutputSchema, candidate, "pass1_output.v1");
+  assertOutputEvidence(output, evidenceLids, "pass1 whole/group");
+  return gateOutput(output, evidenceLids);
+}
+
 export function projectPass1AdoptedWholeArtifact(input: {
   target: AutomaticBuildTarget;
   task: Pass1ShadowTaskV1;
@@ -1524,9 +1530,7 @@ function artifactPayloadForCandidate(input: {
   const route = input.task.route;
   let output: Pass1Output;
   if (route.role === "whole" || route.role === "group") {
-    output = parseClosed<Pass1Output>(pass1OutputSchema, input.candidate, "pass1_output.v1");
-    assertOutputEvidence(output, route.evidence_lids, "pass1 whole/group");
-    output = gateOutput(output, route.evidence_lids);
+    output = parsePass1WindowCandidate(input.candidate, route.evidence_lids);
   } else if (route.role === "fragment") {
     if (input.task.descriptor.input_basis.kind !== "source_slices") {
       throw new Error("pass1 fragment candidate is missing its source slice");

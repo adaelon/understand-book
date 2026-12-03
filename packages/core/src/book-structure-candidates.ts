@@ -34,9 +34,21 @@ export interface StructureCandidateCatalog {
 
 export const structureCandidateRef = (contribution: string, localId: string) => `${contribution}#${encodeURIComponent(localId)}`;
 
+function resolveCandidateSectionLid(stopLid: string, sectionSet: ReadonlySet<string>, fallback: string): string {
+  if (!sectionSet.size) return fallback;
+  let current = stopLid;
+  for (;;) {
+    if (sectionSet.has(current)) return current;
+    const dot = current.lastIndexOf(".");
+    if (dot < 0) return fallback;
+    current = current.slice(0, dot);
+  }
+}
+
 export function collectStructureCandidates(contributions: StructureCandidateContribution[], sections: string[] = []): StructureCandidateCatalog {
   const candidates = new Map<string, StructureStopCandidate>();
   const aliases: Array<{ original: string; candidate: StructureStopCandidate }> = [];
+  const sectionSet = new Set(sections);
   for (const source of contributions) {
     const allowed = new Set(source.reference_scope.evidence_by_unit[source.unit_lid] ?? []);
     for (const stop of source.stops) {
@@ -47,8 +59,7 @@ export function collectStructureCandidates(contributions: StructureCandidateCont
       const candidate: StructureStopCandidate = {
         ref: structureCandidateRef(source.contribution_ref, stop.id), contribution_ref: source.contribution_ref,
         local_id: stop.id, unit_lid: source.unit_lid,
-        section_lid: sections.filter(lid => stop.lid === lid || stop.lid.startsWith(lid + "."))
-          .sort((a, b) => b.length - a.length)[0] ?? source.unit_lid,
+        section_lid: resolveCandidateSectionLid(stop.lid, sectionSet, source.unit_lid),
         lid: stop.lid, type: stop.type, ...(stop.title ? { title: stop.title } : {}),
         // Legacy cards have no separate conditions field: keep their entire anchored
         // statement, rather than inventing conditions from a title or a LID.

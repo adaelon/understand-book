@@ -44,6 +44,8 @@ import {
   executorMcpResultByteLimit,
 } from "../../packages/core/src/executor-transport";
 import { CODEX_EXECUTOR_MEDIA_CAPABILITY_V1, DSH_EXECUTOR_MEDIA_CAPABILITY_V1 } from "../../packages/core/src/build-executor-media";
+import { createArgumentBookExecutor } from "./argument-book-executor";
+import { resolveArgumentBookWorker } from "./argument-book-worker-client";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 const MAX_MCP_LINE_BYTES = 131_072;
@@ -165,6 +167,7 @@ export function createBuildExecutorMcpSession(options: BuildExecutorMcpSessionOp
   });
   const nowMs = options.now_ms ?? (() => performance.now());
   let activeTiming: AutomaticBuildExecutorServerTimingObserverV1 | undefined;
+  let argumentExecutor: ReturnType<typeof createArgumentBookExecutor> | undefined;
   const adapter = createBuildExecutorToolAdapter<AutomaticBuildExecutorSessionResponse | Promise<AutomaticBuildExecutorSessionResponse>>({
     session_protocol: profile.session_protocol,
     authorize_connection: connection.authorize_connection,
@@ -183,7 +186,13 @@ export function createBuildExecutorMcpSession(options: BuildExecutorMcpSessionOp
       };
       const execute = (): AutomaticBuildExecutorSessionResponse | Promise<AutomaticBuildExecutorSessionResponse> => {
         try {
+          if (!options.execute_request && !dsh && !argumentExecutor && isRecord(request)
+            && request.version === "automatic_build_executor_open_request.v3" && typeof request.opaque_handoff_ref === "string") {
+            const queue = resolveArgumentBookWorker(options.session_private_root, request.opaque_handoff_ref);
+            if (queue) argumentExecutor = createArgumentBookExecutor(queue);
+          }
           const response = options.execute_request ? options.execute_request(request, observer)
+            : argumentExecutor ? argumentExecutor(request, observer)
             : runAutomaticBuildWorkerExecutorSessionCommand(request, {
               timing: observer, execution_profile: profile, claim_worker_assignment: options.claim_worker_assignment,
             }) as AutomaticBuildExecutorSessionResponse | Promise<AutomaticBuildExecutorSessionResponse>;

@@ -21,7 +21,8 @@ The following ownership applies when running the deterministic Build Engine prot
 
 - Reader/Core owns the current source, content profile, Blueprint validation, plan identity, and
   reader-private store.
-- `build.step` owns protocol compatibility, preflight, budgets, dispatch state, leases, retries,
+- For raw technical books the `argument-book` engine owns grouping, acceptance, budgets and publication.
+  Other plans use `build.step`, which owns protocol compatibility, preflight, budgets, dispatch state, leases, retries,
   stage close/publication, private artifact attempts, and completion.
 - A dedicated executor owns one opaque semantic session. It sees semantic input and writes a
   candidate through the code-owned session sink.
@@ -30,7 +31,8 @@ The following ownership applies when running the deterministic Build Engine prot
 - The root must not call, probe, enumerate, or use `executor.input.next` to diagnose a handoff.
 - The root must not call, probe, enumerate, or use `executor.generation.start` to diagnose a handoff.
 - The root must not call, probe, enumerate, or use `executor.submit_candidate` to diagnose a handoff.
-- Conversation memory is not build state. Re-enter through the same confirmed plan and invocation;
+- An argument-book start always creates an independent run from the original manuscript. Poll its
+  live runRoot during this build. For other plans, re-enter through the same confirmed plan and invocation;
   code rereads durable state on every step.
   During stable profile-sidecar work, the Engine reuses completed Pass1 and prepared task routes,
   reads changed task results, and keeps claims, retries and budgets live. The first indexed step
@@ -43,9 +45,11 @@ workspace uses the explicit `standard_deep` route unless the user also states a 
 goal and asks the build to produce goal-specific results. A title, subject description, workspace
 path, or request to “build this paper” is not by itself a natural-language reading goal.
 
-- **Ordinary prebuild or resume:** use **Explicit standard deep build** below. When an existing
-  confirmed `build_plan_path` or invocation can be recovered, resume it instead of creating a new
-  plan. Do not call `planning.context`, launch `UnderstandBook.exe --codex-build-intent`, or open or
+- **Ordinary prebuild:** use **Explicit standard deep build** below. Give the planner the original
+  Markdown or EPUB path and the requested book ID for a fresh book. For 《科学空间》 use its original
+  Markdown and `--book-id spaces-llm`. A new request starts again from the manuscript and Pass1.
+  An explicit request to resume a legacy workspace uses its existing confirmed invocation.
+  Do not call `planning.context`, launch `UnderstandBook.exe --codex-build-intent`, or open or
   inspect a Reader-private build plan for this route.
 - **Explicit reading goal:** only when the user asks to plan the build around a stated reading goal,
   use **Natural-language reading goal** below. The goal route may call the Desktop controller and
@@ -106,16 +110,46 @@ BookStructure from Pass1 and profile sidecars. Record `pass2=enabled|disabled` i
 For a new standard plan, call the installed code-owned surface directly:
 
 ```text
-<build-exe> legacy-plan <target> --root <root> [--pass2 <enabled|disabled>] [--course] [--course-goal <goal> | --course-route <accepted-route.json>] [budget flags]
+<build-exe> standard-plan <target> --root <root> [--book-id <id>] [--pass2 <enabled|disabled>] [--tutor] [--course] [--course-goal <goal> | --course-route <accepted-route.json>] [budget flags]
 ```
 
-Consume only `explicit_legacy_build_plan.v1`. Show its exact stage closure,
+The engine returns `argument_book_build_plan.v1` for an original technical book with Pass1,
+Profile Sidecar and BookStructure, and `explicit_legacy_build_plan.v1` for other supported
+standard scopes. For an explicitly requested legacy run, or a standard plan with an explicit
+retrieval configuration, use `legacy-plan` with the same target and scope options.
+Show the exact stage closure,
 reuse/create/excluded work, token and wall-clock estimate, budget, `plan_id`, and `plan_digest`.
 Require explicit confirmation of that exact projection before accepting its `build_plan_path`.
 Never infer Pass2 enablement, budget approval, or plan confirmation from “full build,” old conversations, or
-existing artifacts. Keep the returned path opaque and reuse it for interruption recovery; never
-create another standard plan merely to resume. If no unique confirmed plan path is available, stop as
+existing artifacts. Keep the returned path opaque. Legacy continuation uses the previously
+confirmed plan path. If no unique confirmed plan path is available, stop as
 `needs_user(plan_confirmation_required)`.
+
+### Run a fresh technical book in Codex
+
+For `argument_book_build_plan.v1`, show the source, destination and any `max_generations` cap
+with the plan. Planning accepts `--max-generations`, `--max-estimated-total-tokens` and
+`--max-wall-clock-minutes`. After confirmation use the same executable:
+
+```text
+<build-exe> argument-book start <build_plan_path> --confirm <confirmation_ref> --max-parallel 8 --available-agent-slots <free>
+<build-exe> argument-book poll <runRoot> --available-agent-slots <free> [--ended-handoff <ref> ...]
+<build-exe> argument-book cancel <runRoot>
+```
+
+Count the host's free dedicated slots (0–8); honor any lower requested parallelism. Keep a map of
+each returned `spawn[].opaque_handoff_ref` and its child ID. Use the provider and exact opaque-ref
+spawn payload from **Four-action loop**. The executor reads one shared argument, generates the
+requested items in one candidate and follows the same connection to the next ready packet.
+When any child ends, release its host slot and pass that ref once to poll. Report a failed spawn
+the same way. Poll with current free capacity on progress checks and stage transitions. Use
+`stage` and `progress` from the engine for updates. Only the engine decides completion.
+On user cancellation send cancel and close the owned children. Report the engine's terminal state
+and return `outputDir` for a completed book. Use the release directory for Reader consumption.
+A run with no contact from the host or its executors for 30 minutes releases its coordinator.
+A new start allocates a new runRoot even for the same approved source. A failed or cancelled run
+retains diagnostics; its next build starts at Pass1. The sections on `build.step` and refill
+below apply to the legacy and goal-directed routes.
 
 ### Teach one trial lesson
 

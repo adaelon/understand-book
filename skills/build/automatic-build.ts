@@ -85,6 +85,7 @@ import { readAcceptedCourseRoute } from "../../packages/core/src/accepted-course
 import { attachBuildPlanDigest, type BuildPlanV1 } from "../../packages/core/src/build-intent";
 import type { Pass2PlanChoice } from "../../packages/core/src/build-capability";
 import { mapLegacyBuildInvocation } from "../../packages/core/src/build-intent-controller";
+import { withoutTutorStages } from "./standard-book-plan";
 import {
   readAutomaticBuildAttemptSnapshot,
   readAutomaticBuildAttemptRecord,
@@ -1418,16 +1419,7 @@ export function prepareExplicitLegacyBuildPlan(
   });
   if (!selection?.plan) throw new Error("explicit legacy full build did not compile a BuildPlan");
   if (options.build_tutor !== true) {
-    const teaching = new Set(['formal_objects','cognitive_materials','teaching_publish']);
-    const excluded = selection.plan.public_stage_closure.filter(stage=>teaching.has(stage));
-    const {plan_digest:_,...plan}=selection.plan;
-    selection.plan=attachBuildPlanDigest({...plan,
-      public_stage_closure:plan.public_stage_closure.filter(stage=>!teaching.has(stage)),
-      create:plan.create.filter(artifact=>!teaching.has(artifact.replace(/^public\./u,''))),
-      reuse:plan.reuse.filter(item=>!teaching.has(item.artifact.replace(/^public\./u,''))),
-      excluded:[...plan.excluded,...excluded.map(stage=>({artifact:`public.${stage}`,reason:'Tutor teaching assets were not selected'}))],
-      estimate:{...plan.estimate,unknown_stages:plan.estimate.unknown_stages.filter(stage=>!teaching.has(stage))},
-    });
+    selection.plan = withoutTutorStages(selection.plan);
   }
   if (options.build_course) {
     const {plan_digest:_, ...plan} = selection.plan;
@@ -3288,6 +3280,18 @@ function resolveAutomaticBuildTargetFromArgs(
 }
 
 export async function runAutomaticBuildCli(argv = process.argv.slice(2)) {
+if (argv[0] === "argument-book" || argv[0] === "standard-plan") {
+  const { argumentBookCommand, standardBookPlan } = await import("./argument-book-cli");
+  if (argv[0] === "standard-plan") {
+    const result = standardBookPlan(argv.slice(1));
+    if (result) printAutomaticBuildJson(result);
+    else await runAutomaticBuildCli(["legacy-plan", ...argv.slice(1)]);
+  } else {
+    const result = await argumentBookCommand(argv.slice(1));
+    if (result !== undefined) printAutomaticBuildJson(result);
+  }
+  return;
+}
 if (argv[0] === 'course-trial') {
   const { courseTrialCommand } = await import('../../packages/core/src/course-trial');
   printAutomaticBuildJson(courseTrialCommand(argv.slice(1)));
@@ -3341,6 +3345,7 @@ if (argv[0] === "video-import" || argv[0] === "video-resume" || argv[0] === "vid
       ...(valueArg(argv, "--now") ? { now: valueArg(argv, "--now") } : {}),
       ...(valueArg(argv, "--book-id") ? { book_id: valueArg(argv, "--book-id") } : {}),
       pass2: pass2ChoiceFromArgs(argv),
+      build_tutor: argv.includes("--tutor"),
       build_course: argv.includes("--course"),
       course_goal: valueArg(argv,"--course-goal"),
       course_route: argv.includes("--course-route")

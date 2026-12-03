@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AnchoredText } from "./book-structure";
 import { acceptStructureChapterSelection, structureAnchoredTextSchema,
-  type AcceptedStructureChapterSelection, type StructureCandidateCatalog } from "./book-structure-candidates";
+  type AcceptedStructureChapterSelection, type StructureCandidateCatalog, type StructureStopCandidate } from "./book-structure-candidates";
 import { ExtractorContractError } from "./extractor-contract";
 
 export interface StructureSourceExcerpt { unit_lid: string; lids: string[]; text: string }
@@ -86,10 +86,13 @@ export const structureChapterRevisionRequestSchema = z.object({
 export type StructureChapterRevisionRequest = z.infer<typeof structureChapterRevisionRequestSchema>;
 export const structureChapterSelectionContinuationSchema = z.object({
   id: z.string().min(1).max(120).regex(/^[A-Za-z0-9_-]+$/), unit_lid: z.string().min(1),
-  from_action_ordinal: z.number().int().nonnegative().max(127), issue: z.string().min(1).max(4000),
+  from_action_ordinal: z.number().int().nonnegative().max(4095), issue: z.string().min(1).max(4000),
 }).strict();
 export type StructureChapterSelectionContinuation = z.infer<typeof structureChapterSelectionContinuationSchema>;
 export const STRUCTURE_CHAPTER_SELECTION_PART_SIZE = 48;
+export function chapterActionBudget(candidateCount: number): number {
+  return Math.max(128, 128 + Math.ceil(Math.max(0, candidateCount) / 16) * 2);
+}
 export interface StructureChapterWork {
   version: "book_structure_chapter_work.v1";
   unit_lid: string;
@@ -144,19 +147,59 @@ export interface StructureChapterContext {
   candidate_index_page_size?: number;
 }
 
+const candidatesByUnitCache = new WeakMap<StructureCandidateCatalog, {
+  length: number;
+  byUnit: Map<string, StructureStopCandidate[]>;
+}>();
+export function chapterCandidatesForUnit(catalog: StructureCandidateCatalog, unitLid: string): StructureStopCandidate[] {
+  let cached = candidatesByUnitCache.get(catalog);
+  if (!cached || cached.length !== catalog.candidates.length) {
+    const byUnit = new Map<string, StructureStopCandidate[]>();
+    for (const candidate of catalog.candidates) {
+      let list = byUnit.get(candidate.unit_lid);
+      if (!list) { list = []; byUnit.set(candidate.unit_lid, list); }
+      list.push(candidate);
+    }
+    cached = { length: catalog.candidates.length, byUnit };
+    candidatesByUnitCache.set(catalog, cached);
+  }
+  return cached.byUnit.get(unitLid) ?? [];
+}
+
+const sourceIndexByUnitCache = new WeakMap<StructureSourceExcerpt[], {
+  length: number;
+  byUnit: Map<string, Array<{ index: number; lids: string[] }>>;
+}>();
+function chapterSourceIndexForUnit(excerpts: StructureSourceExcerpt[], unitLid: string): Array<{ index: number; lids: string[] }> {
+  let cached = sourceIndexByUnitCache.get(excerpts);
+  if (!cached || cached.length !== excerpts.length) {
+    const byUnit = new Map<string, Array<{ index: number; lids: string[] }>>();
+    for (let index = 0; index < excerpts.length; index++) {
+      const e = excerpts[index];
+      let list = byUnit.get(e.unit_lid);
+      if (!list) { list = []; byUnit.set(e.unit_lid, list); }
+      list.push({ index, lids: e.lids });
+    }
+    cached = { length: excerpts.length, byUnit };
+    sourceIndexByUnitCache.set(excerpts, cached);
+  }
+  return cached.byUnit.get(unitLid) ?? [];
+}
+
 /** The compact index offers complete browsing; only inspect/read payloads grant evidence. */
 export function structureChapterInput(work: StructureChapterWork, context: StructureChapterContext) {
-  const candidates = context.catalog.candidates.filter(c => c.unit_lid === work.unit_lid);
+  const candidates = chapterCandidatesForUnit(context.catalog, work.unit_lid);
   const page = candidates.slice(work.offset, work.offset + (context.candidate_index_page_size ?? STRUCTURE_CHAPTER_PAGE_SIZE));
   const selectionSeen = work.selection_draft ? new Set(work.seen_refs) : undefined;
   const expanded = Boolean(context.candidate_index_page_size && (work.revision && !work.selection_draft?.show_index
     || selectionSeen && !work.selection_draft!.show_index && candidates.every(c => selectionSeen.has(c.ref)) || work.inspecting.length || work.reading.length));
+  const sourceIndex = chapterSourceIndexForUnit(context.excerpts, work.unit_lid);
   const inspected = work.inspecting.map(ref => {
     const candidate = candidates.find(c => c.ref === ref);
     if (!candidate) throw new Error(`unknown inspected candidate: ${ref}`);
     if (!context.source_index_page_size) return candidate;
-    const source_indices = context.excerpts.flatMap((e, index) => e.unit_lid === work.unit_lid
-      && e.lids.some(lid => candidate.evidence_lids.includes(lid)) ? [index] : []);
+    const evidenceSet = new Set(candidate.evidence_lids);
+    const source_indices = sourceIndex.flatMap(entry => entry.lids.some(lid => evidenceSet.has(lid)) ? [entry.index] : []);
     return { ...candidate, source_indices };
   });
   const excerpts = work.reading.map(index => {
@@ -164,7 +207,6 @@ export function structureChapterInput(work: StructureChapterWork, context: Struc
     if (!excerpt || excerpt.unit_lid !== work.unit_lid || !excerpt.text.trim()) throw new Error("unknown chapter excerpt");
     return { index, ...excerpt };
   });
-  const sourceIndex = context.excerpts.flatMap((e, index) => e.unit_lid === work.unit_lid ? [{ index, lids: e.lids }] : []);
   const sourceOffset = work.source_offset ?? 0;
   const sourcePage = context.source_index_page_size ? sourceIndex.slice(sourceOffset, sourceOffset + context.source_index_page_size) : sourceIndex;
   return {
@@ -229,16 +271,18 @@ export function applyStructureChapterAction(work: StructureChapterWork, value: u
     next.reading = [...new Set(action.indices)]; next.inspecting = [];
   } else if (action.kind === "select_stops") {
     if (!next.selection_draft) throw new Error("select_stops requires the bounded chapter selection contract");
-    if (action.refs.some(ref => !next.seen_refs.includes(ref)
-      || !context.catalog.candidates.some(c => c.ref === ref && c.unit_lid === work.unit_lid)))
+    const unitCandidateRefs = new Set(chapterCandidatesForUnit(context.catalog, work.unit_lid).map(c => c.ref));
+    const seenSet = new Set(next.seen_refs);
+    if (action.refs.some(ref => !seenSet.has(ref) || !unitCandidateRefs.has(ref)))
       throw new Error("selection part requires seen candidates from this chapter");
     if (new Set(action.refs).size !== action.refs.length || action.refs.some(ref => next.selection_draft!.accepted_stop_refs.includes(ref)))
       throw new Error("duplicate chapter selection part reference");
     next.selection_draft.accepted_stop_refs.push(...action.refs);
     next.inspecting = []; next.reading = [];
   } else {
-    const all = context.catalog.candidates.filter(c => c.unit_lid === work.unit_lid);
-    if (all.some(c => !next.seen_refs.includes(c.ref))) throw new Error("browse the complete chapter index before selecting");
+    const all = chapterCandidatesForUnit(context.catalog, work.unit_lid);
+    const seenSet = new Set(next.seen_refs);
+    if (all.some(c => !seenSet.has(c.ref))) throw new Error("browse the complete chapter index before selecting");
     const selection = next.selection_draft ? { ...z.object({ unit_lid: z.string().min(1),
       role: z.enum(["setup", "foundation", "method", "application", "case", "synthesis"]), summary: structureAnchoredTextSchema,
       macro_stop_refs: z.array(z.string()) }).strict().parse(action.selection), accepted_stop_refs: next.selection_draft.accepted_stop_refs } : action.selection;

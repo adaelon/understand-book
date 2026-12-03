@@ -1,0 +1,16 @@
+{
+  "guard-root-executor-tools": {
+    "PreToolUse": [
+      {
+        "matcher": ".*executor_(open|input_next|generation_start|submit_candidate)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if defined UNDERSTAND_BOOK_BUILD_EXE (for %I in (\"%UNDERSTAND_BOOK_BUILD_EXE%\") do @if exist \"%~dpIresources\\build\\node.exe\" (\"%~dpIresources\\build\\node.exe\" \"scripts\\guard-root-executor-tools.mjs\") else (node \"scripts\\guard-root-executor-tools.mjs\")) else (node \"scripts\\guard-root-executor-tools.mjs\")",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

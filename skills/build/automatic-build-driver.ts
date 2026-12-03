@@ -612,6 +612,16 @@ function validateCreateInput(value: unknown): AutomaticBuildInvocationCreate {
 
 }
 
+function validateHandoffRef(ref: string): void {
+  if (typeof ref !== "string" || !HANDOFF_REF.test(ref)) throw new Error("handoff ref is invalid");
+}
+
+function validateRefillSlotKey(slot: string): void {
+  if (typeof slot !== "string" || (!DISPATCH_SLOT_REF.test(slot) && !HANDOFF_REF.test(slot))) {
+    throw new Error("refill dispatch slot ref is invalid");
+  }
+}
+
 function validateStepRequest(value: unknown): AutomaticBuildStepRequestV1 {
   if (!isRecord(value)) throw new Error("automatic build step request is invalid");
   exactKeys(value, ["version", "invocation_ref", "available_agent_slots"], ["decision", "bootstrap_failure", "executor_open_failure", "open_call_correction"]);
@@ -2390,6 +2400,8 @@ function* automaticBuildStepTransitions(inputValue: AutomaticBuildStepRequestV1,
   let input: AutomaticBuildStepRequestV1;
   try {
     input = validateStepRequest(inputValue);
+    for (const ref of liveHandoffRefs) validateHandoffRef(ref);
+    for (const ref of completedHandoffRefs) validateHandoffRef(ref);
   } catch (error) {
     throw new AutomaticBuildStepRequestError(error);
   }
@@ -2807,8 +2819,16 @@ export async function automaticBuildStepWithPreparation(input: AutomaticBuildSte
 }
 
 /** Root-facing scheduling uses stable worker refs; task sessions keep raw refs. */
-export async function automaticBuildWorkerStep(input: AutomaticBuildStepRequestV1, liveRootRefs: string[] = [],
+export async function automaticBuildWorkerStep(inputValue: AutomaticBuildStepRequestV1, liveRootRefs: string[] = [],
   options: { runtime?: BuildRetrievalRuntime; signal?: AbortSignal } = {}, completedRootRefs: string[] = []): Promise<AutomaticBuildStepResponseV1> {
+  let input: AutomaticBuildStepRequestV1;
+  try {
+    input = validateStepRequest(inputValue);
+    for (const ref of liveRootRefs) validateHandoffRef(ref);
+    for (const ref of completedRootRefs) validateHandoffRef(ref);
+  } catch (error) {
+    throw new AutomaticBuildStepRequestError(error);
+  }
   const invocation = readInvocation(input.invocation_ref);
   if (invocationExecutionProfile(invocation.input).harness_kind !== "codex") {
     return automaticBuildStepWithPreparation(input, liveRootRefs, options, completedRootRefs);
@@ -2979,6 +2999,8 @@ export function runAutomaticBuildDriverCommand(value: unknown, step: DriverStep 
   if (value.version === "automatic_build_refill_request.v1") {
     return automaticBuildRefill(value, {
       validateStep: validateStepRequest,
+      validateHandoffRef,
+      validateSlotKey: validateRefillSlotKey,
       maxParallel: ref => readInvocation(ref).input.max_parallel,
       timing: createAutomaticBuildRefillTimingObserver(),
       step: (request, liveHandoffRefs, completedHandoffRefs) => {

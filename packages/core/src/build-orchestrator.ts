@@ -852,15 +852,39 @@ function sha256File(file: string): string {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
+const loadedAutomaticBookCache = new Map<string, {
+  mtimeMs: number;
+  size: number;
+  loaded: LoadedAutomaticBook;
+}>();
+
 function loadAutomaticBook(sourcePath: string): LoadedAutomaticBook {
+  const resolved = path.resolve(sourcePath);
+  let stat: { mtimeMs: number; size: number } | undefined;
+  try {
+    const raw = statSync(resolved);
+    stat = { mtimeMs: Number(raw.mtimeMs), size: Number(raw.size) };
+  } catch { loadedAutomaticBookCache.delete(resolved); }
+  if (stat) {
+    const hit = loadedAutomaticBookCache.get(resolved);
+    if (hit && hit.mtimeMs === stat.mtimeMs && hit.size === stat.size) return hit.loaded;
+  }
   const loaded = loadBookSource(sourcePath);
   const lidNodes = loaded.lidNodes;
-  return {
+  const result: LoadedAutomaticBook = {
     source: loaded.source,
     lidNodes,
     byLid: new Map(lidNodes.map((node) => [node.lid, node])),
     windows: splitWindows(lidNodes, loaded.source),
   };
+  if (stat) {
+    if (loadedAutomaticBookCache.size >= 2) {
+      const oldest = loadedAutomaticBookCache.keys().next().value;
+      if (oldest !== undefined) loadedAutomaticBookCache.delete(oldest);
+    }
+    loadedAutomaticBookCache.set(resolved, { mtimeMs: stat.mtimeMs, size: stat.size, loaded: result });
+  }
+  return result;
 }
 
 function semanticExpectation(
@@ -2176,18 +2200,105 @@ function bookStructurePreparationPath(target: Pick<AutomaticBuildTarget, "worksp
   return path.join(target.workspace_dir, ".build", "automatic-build", "v4", "book-structure-inputs.json");
 }
 
-function readPreparedBookStructureInput(key: BookStructurePreparationContext) {
-  const file = bookStructurePreparationPath(key.target_ref);
-  if (!existsSync(file)) return undefined;
+function preparationContextWithoutWorkspace(context: BookStructurePreparationContext) {
+  const { workspace_dir: _ignored, ...portableTargetRef } = context.target_ref;
+  return { ...context, target_ref: portableTargetRef };
+}
+
+function relocatePreparedBookStructureInput(
+  saved: PreparedBookStructureInput,
+  targetRef: BuildTargetRefV2,
+): { value: PreparedBookStructureInput; relocated: boolean } {
+  if (path.resolve(saved.context.target_ref.workspace_dir) === path.resolve(targetRef.workspace_dir)
+    && saved.context.target_ref.workspace_dir === targetRef.workspace_dir) {
+    return { value: saved, relocated: false };
+  }
+  const units: PreparedBookStructureInput["units"] = {};
+  for (const [unitLid, entry] of Object.entries(saved.units)) {
+    units[unitLid] = {
+      ...entry,
+      route: {
+        ...entry.route,
+        work_units: entry.route.work_units.map(workUnit => ({
+          ...workUnit,
+          descriptor: { ...workUnit.descriptor, target: targetRef },
+        })),
+      },
+    };
+  }
+  return {
+    value: {
+      ...saved,
+      context: { ...saved.context, target_ref: targetRef },
+      units,
+    },
+    relocated: true,
+  };
+}
+
+let preparedBookStructureInputCache: {
+  file: string;
+  mtimeMs: number;
+  size: number;
+  portableContextCanonical: string;
+  onDiskWorkspaceDir: string;
+  saved: PreparedBookStructureInput;
+} | undefined;
+
+function readPreparedBookStructureInputEntry(fileInput: string) {
+  const file = path.resolve(fileInput);
+  let mtimeMs: number;
+  let size: number;
+  try {
+    const raw = statSync(file);
+    mtimeMs = Number(raw.mtimeMs);
+    size = Number(raw.size);
+  } catch { return undefined; }
+  if (preparedBookStructureInputCache
+    && preparedBookStructureInputCache.file === file
+    && preparedBookStructureInputCache.mtimeMs === mtimeMs
+    && preparedBookStructureInputCache.size === size) {
+    return preparedBookStructureInputCache;
+  }
   let saved: PreparedBookStructureInput;
   try { saved = JSON.parse(readFileSync(file, "utf8")); }
   catch (error) {
     if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
-  if (saved?.version !== "book_structure_prepared_inputs.v1"
-    || canonicalBuildJson(saved.context) !== canonicalBuildJson(key)) return undefined;
-  return saved;
+  if (saved?.version !== "book_structure_prepared_inputs.v1") return undefined;
+  const portableContextCanonical = canonicalBuildJson(preparationContextWithoutWorkspace(saved.context));
+  preparedBookStructureInputCache = {
+    file,
+    mtimeMs,
+    size,
+    portableContextCanonical,
+    onDiskWorkspaceDir: saved.context.target_ref.workspace_dir,
+    saved,
+  };
+  return preparedBookStructureInputCache;
+}
+
+export function hasPreparedBookStructureInputs(target: AutomaticBuildTarget): boolean {
+  const entry = readPreparedBookStructureInputEntry(bookStructurePreparationPath(target));
+  if (!entry) return false;
+  const savedRef = entry.saved.context.target_ref;
+  return path.resolve(entry.onDiskWorkspaceDir) === path.resolve(target.target_ref.workspace_dir)
+    && savedRef.version === target.target_ref.version
+    && savedRef.book_id === target.target_ref.book_id
+    && savedRef.profile_id === target.target_ref.profile_id
+    && savedRef.input_fingerprint === target.target_ref.input_fingerprint;
+}
+
+function readPreparedBookStructureInputWithMeta(key: BookStructurePreparationContext) {
+  const entry = readPreparedBookStructureInputEntry(bookStructurePreparationPath(key.target_ref));
+  if (!entry) return undefined;
+  if (entry.portableContextCanonical !== canonicalBuildJson(preparationContextWithoutWorkspace(key))) return undefined;
+  return relocatePreparedBookStructureInput(entry.saved, key.target_ref);
+}
+
+function readPreparedBookStructureInput(key: BookStructurePreparationContext) {
+  return readPreparedBookStructureInputWithMeta(key)?.value;
 }
 
 function routeBookStructureSource(
@@ -2231,7 +2342,8 @@ export function prepareBookStructureInputs(target: AutomaticBuildTarget, quality
   const key = { target_ref: target.target_ref, source_fingerprint: canonicalSourceFingerprint(loaded.source), contracts,
     transport_profile: executionProfile.transport_profile, budget: bookStructureInputBudget(discovery, executionProfile),
     outline: organization?.outline_result ?? null };
-  const existing = readPreparedBookStructureInput(key);
+  const existingMeta = readPreparedBookStructureInputWithMeta(key);
+  const existing = existingMeta?.value;
   const units: PreparedBookStructureInput["units"] = {};
   let reused = Boolean(existing);
   for (const source of frontSources) {
@@ -2243,7 +2355,7 @@ export function prepareBookStructureInputs(target: AutomaticBuildTarget, quality
     units[source.unit_lid] = { parent_content_hash: parentContentHash, route };
     if (!current) reused = false;
   }
-  if (!reused) {
+  if (!reused || existingMeta?.relocated) {
     const saved: PreparedBookStructureInput = { version: "book_structure_prepared_inputs.v1", context: key, units };
     const file = bookStructurePreparationPath(target);
     mkdirSync(path.dirname(file), { recursive: true });
@@ -2252,6 +2364,7 @@ export function prepareBookStructureInputs(target: AutomaticBuildTarget, quality
       writeFileSync(temporary, JSON.stringify(saved), { encoding: "utf8", flag: "wx" });
       renameSync(temporary, file);
     } finally { if (existsSync(temporary)) unlinkSync(temporary); }
+    readPreparedBookStructureInputEntry(file);
   }
   return { status: "prepared" as const, reused,
     ordinary_tasks: Object.values(units).filter(u => u.route.mode === "whole").length,
@@ -2311,6 +2424,7 @@ function routeBookStructureProductionStage(input: {
   const workUnits: WorkUnitDescriptorV4[] = [];
   const pendingIds: string[] = [];
   const generationTasks: Record<string, AutomaticBuildGenerationTaskV1> = {};
+  const acceptedUnitArtifacts = new Map<string, NonNullable<ReturnType<typeof readBookStructureGenerationArtifact>>>();
   const publicContributors: AutomaticBuildStageQualityRoutingEvidenceV2["public_contributors"] = [];
   const reductionParents: AutomaticBuildStageQualityRoutingEvidenceV2["reduction_parents"] = [];
   const seenWorkUnits = new Set<string>();
@@ -2396,6 +2510,9 @@ function routeBookStructureProductionStage(input: {
         freezeBookStructureGenerationTask(input.target, task);
         artifact = readFreshArtifact(task);
       }
+    }
+    if (artifact && (taskInput.output_role === "unit_observation" || taskInput.output_role === "unit_artifact")) {
+      acceptedUnitArtifacts.set(id, artifact);
     }
     return artifact;
   };
@@ -2618,7 +2735,7 @@ function routeBookStructureProductionStage(input: {
   if (unitArtifacts.size === input.unit_sources.length && discovery) {
     const currentTasks = Object.values(generationTasks).flatMap(g => g.kind === "book_structure"
       && (g.task.output_role === "unit_artifact" || g.task.output_role === "unit_observation") ? [g.task] : []);
-    const catalog = readStructureCandidateCatalog(input.target, currentTasks, input.loaded.lidNodes.filter(n => n.kind === "section").map(n => n.lid));
+    const catalog = readStructureCandidateCatalog(input.target, currentTasks, input.loaded.lidNodes.filter(n => n.kind === "section").map(n => n.lid), acceptedUnitArtifacts);
     const chapters = input.unit_sources.map(source => ({ unit_lid: source.unit_lid, title: source.title ?? "未命名单元",
       overview: unitArtifacts.get(source.job_id)!.output.unit_card.summary }));
     organization = routeStructureOrganization({ target: input.target, execution_profile: input.execution_profile, contracts: organizationContracts,
@@ -3085,7 +3202,7 @@ function containingBuildWorkspaceSource(sourcePath: string): string | undefined 
   return path.basename(path.dirname(workspaceDir)) === ".understand-book" ? workspaceDir : undefined;
 }
 
-function paperWorkspaceCandidates(sourceFile: string, rootDir: string): string[] {
+export function paperWorkspaceCandidates(sourceFile: string, rootDir: string): string[] {
   const libraryDir = path.join(rootDir, ".understand-book");
   if (!existsSync(libraryDir)) return [];
   const sourcePath = path.resolve(sourceFile);

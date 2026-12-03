@@ -246,11 +246,10 @@ function relationError(
   return null;
 }
 
-export function buildTechnicalLearningDiscourseIndex(
-  header: ProfileArtifactHeader,
+export function gateTechnicalLearningDiscourseCandidates(
   candidates: TechnicalLearningDiscourseItem[],
   nodes: LidNode[],
-): DiscourseIndexBuildResult {
+): { items: TechnicalLearningDiscourseItem[]; dropped: DroppedDiscourseCandidate[] } {
   const lids = lidSet(nodes);
   const items: TechnicalLearningDiscourseItem[] = [];
   const dropped: DroppedDiscourseCandidate[] = [];
@@ -269,5 +268,14 @@ export function buildTechnicalLearningDiscourseIndex(
     items.push({ ...candidate, relations });
   }
 
+  return { items, dropped };
+}
+
+export function buildTechnicalLearningDiscourseIndex(
+  header: ProfileArtifactHeader,
+  candidates: TechnicalLearningDiscourseItem[],
+  nodes: LidNode[],
+): DiscourseIndexBuildResult {
+  const { items, dropped } = gateTechnicalLearningDiscourseCandidates(candidates, nodes);
   return { sidecar: { header, items }, dropped };
 }

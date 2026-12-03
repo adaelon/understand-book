@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "understand_book_local_mcp": {
+      "command": "cmd.exe",
+      "args": ["/d", "/s", "/c", "scripts\\start-book-mcp.cmd"]
+    }
+  }
+}

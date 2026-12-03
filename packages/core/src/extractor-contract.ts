@@ -1140,13 +1140,18 @@ export function throwExtractorSchemaError(error: z.ZodError, input: unknown): ne
   });
 }
 
-function assertAllowedLids(lids: string[], pathValue: string, allowed: Set<string>): void {
+function assertAllowedLids(
+  lids: string[],
+  pathValue: string,
+  allowed: Set<string>,
+  expected = "subset of input visible_lids",
+): void {
   const offending = [...new Set(lids.filter((lid) => !allowed.has(lid)))];
   if (offending.length) {
     fail({
       code: "evidence_out_of_scope",
       json_pointer: pathValue,
-      expected: "subset of input visible_lids",
+      expected,
       actual: { type: "array", length: lids.length },
       evidence_violation: {
         kind: "out_of_scope",
@@ -1264,7 +1269,8 @@ function validateProfile(output: ProfileSidecarExtractionOutput, context: Extrac
         [`/formula_semantics/${formulaIndex}/context_links/${index}/evidence_lids`, item.evidence_lids] as [string, string[]],
       ])),
     ];
-    for (const [evidencePath, lids] of evidenceArrays) assertAllowedLids(lids, evidencePath, formulaEvidence);
+    const formulaExpected = `subset of /formula_semantics/${formulaIndex}/formula_lid + /formula_semantics/${formulaIndex}/context_lids (all within input visible_lids)`;
+    for (const [evidencePath, lids] of evidenceArrays) assertAllowedLids(lids, evidencePath, formulaEvidence, formulaExpected);
   }
 }
 

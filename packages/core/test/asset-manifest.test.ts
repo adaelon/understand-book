@@ -14,6 +14,25 @@ function tempDir(): string {
 }
 
 describe("asset manifest image collection", () => {
+  it("bundles the Science Space linked thumbnail at its existing paragraph LID", () => {
+    const directory = tempDir();
+    const link = "[![Sliding Window Mask](assets/00106.svg)](https://spaces.ac.cn/usr/uploads/2024/01/906411783.svg)";
+    const source = "# RoPE\n\n" + link + "\n\nNext paragraph.";
+    const src = "assets/00106.svg";
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L1 1"/></svg>';
+    mkdirSync(path.join(directory, "assets"));
+    writeFileSync(path.join(directory, src), svg);
+    const blocks = markdownToBlocks(source);
+    const lids = segment(blocks);
+    expect(lids.filter(node => !node.children.length).map(node => [node.lid, node.kind, source.slice(node.span.start, node.span.end)]))
+      .toEqual([["1.1", "paragraph", "# RoPE"], ["1.2", "paragraph", link], ["1.3", "paragraph", "Next paragraph."]]);
+    const output = path.join(directory, "out");
+    const manifest = buildAssetManifest({ book_id: "rope", book_path: path.join(directory, "book.md"), output_dir: output, source_blocks: blocks, lid_nodes: lids });
+    expect(manifest.images).toHaveLength(1);
+    expect(manifest.images[0]).toMatchObject({ lid: "1.2", status: "available", mime: "image/svg+xml", alt: "Sliding Window Mask", original_src: src });
+    expect(readFileSync(path.join(output, manifest.images[0].stored_path!), "utf8")).toBe(svg);
+  });
+
   it("copies Markdown image files into the book asset bundle", () => {
     const dir = tempDir();
     const imageDir = path.join(dir, "images");

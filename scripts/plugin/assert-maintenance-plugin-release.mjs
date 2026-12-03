@@ -2,7 +2,8 @@ import { buildEnginePath } from "./build-engine-path.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -410,6 +411,12 @@ for (const marker of [
 }
 
 const protocolMarkers = [
+  "standard-plan <target>",
+  "argument_book_build_plan.v1",
+  "argument-book start <build_plan_path> --confirm <confirmation_ref>",
+  "argument-book poll",
+  "argument-book cancel",
+  "--ended-handoff",
   "automatic_build_invocation_create.v1",
   "automatic_build_step_request.v1",
   "SPAWN_EXECUTORS",
@@ -545,6 +552,8 @@ if (installedPluginRoot && !sourceContractOnly) {
 
 const sidecarEntry = await readText("skills/build/sidecar-entry.ts");
 for (const command of [
+  "standard-plan",
+  "argument-book",
   "build.step",
   "executor.agent-template",
   "executor.mcp-config",
@@ -617,6 +626,21 @@ if (sourceContractOnly) {
   process.exit(0);
 }
 const sidecarBinary = buildEnginePath();
+const manuscriptRoot = await mkdtemp(path.join(tmpdir(), "understand-book-standard-plan-"));
+try {
+  const source = path.join(manuscriptRoot, "book.md");
+  await writeFile(source, "# Book\n\nA source-bound argument.\n");
+  const planned = spawnSync(sidecarBinary, ["standard-plan", source, "--root", manuscriptRoot], { encoding: "utf8" });
+  assert.ifError(planned.error);
+  assert.equal(planned.status, 0, `packaged standard-plan failed: ${planned.stderr}`);
+  const projection = JSON.parse(planned.stdout);
+  assert.equal(projection.version, "argument_book_build_plan.v1");
+  assert.ok(projection.confirmation_ref.includes(projection.plan.plan_digest));
+  assert.deepEqual(projection.plan.public_stage_closure, ["pass1", "profile_sidecar", "book_structure"]);
+  assert.deepEqual(projection.plan.reuse, []);
+} finally {
+  await rm(manuscriptRoot, { recursive: true, force: true });
+}
 const packagedPrompt = spawnSync(sidecarBinary, [
   "prompt",
   "pass1-local-extractor.md",

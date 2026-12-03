@@ -1,15 +1,26 @@
-import { expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { expect, it, onTestFinished } from "vitest";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { structureProductionFixture, structureProductionResponse } from "./helpers/book-structure-production";
 import { BOOK_STRUCTURE_EXECUTION_PROMPTS_V2, createBookStructureExecutionContractsV2, routeBookStructureUnitWorkUnitsV2,
   type BookStructureUnitSource, type BookStructureFragmentInputV1 } from "../src/book-structure";
 import { STRUCTURE_DISCOVERY_PROMPT, structureDiscoverySources } from "../src/book-structure-discovery";
+import { freezeBookStructureGenerationTask, writeBookStructureGenerationCandidate } from "../src/book-structure-generation";
 import { collectStructureCandidates } from "../src/book-structure-candidates";
 import { bookStructureReferenceScope } from "../src/book-structure-evidence";
 import { resolveContentProfile } from "../src/content-profile";
 import type { LidNode } from "../src/generated/LidNode";
-import { readAutomaticBuildTaskStage } from "../src/build-orchestrator";
+import { buildAutomaticBuildSnapshot, readAutomaticBuildTaskStage, resolveAutomaticBuildTarget } from "../src/build-orchestrator";
+import { freezeAutomaticBuildStagePolicySet } from "../src/automatic-build-policy-generation";
+import { freezePass1ShadowTask } from "../src/pass1-reduction";
+import { writePass1ProductionTaskArtifact } from "./helpers/model-input-routability-fixture";
+import { freezeProfileSidecarSemanticFastPathTask, writeProfileSidecarSemanticFastPathCandidate } from "../src/profile-sidecar-reduction";
+import { runAutomaticBuildCloseStage, automaticBuildNext, automaticBuildPlan } from "../../../skills/build/automatic-build";
 import { automaticBuildCandidateCorrection, automaticBuildFailureDiagnosticFromWriterError } from "../src/extractor-contract";
+import { confirmedStandardBuildPlan } from "./helpers/confirmed-build-plan";
+import { nextAutomaticBuildExecutorInput, openAutomaticBuildExecutorSessionV3, startAutomaticBuildExecutorGeneration } from "../src/automatic-build-executor-session";
 
 it("covers every complete leaf exactly once, splitting long natural sections without crossing their boundaries", () => {
   const excerpts = Array.from({ length: 25 }, (_, i) => ({ lid: `1.${i < 20 ? 1 : 2}.${i + 1}`, text: `Mechanism ${i}. ` + "condition and consequence ".repeat(80) + "END" }));
@@ -187,4 +198,188 @@ it("accepts an empty heading-only core even when a graph edge delivers body cont
     json_pointer: "/summary_fragments" });
   expect(automaticBuildCandidateCorrection(diagnostic)).toEqual({ code: "schema_invalid",
     json_pointer: "/summary_fragments", expected: "discovery body needs a grounded overview: at least one summary fragment with text and evidence_lids from this core" });
+}, 120000);
+
+it("accepts empty or cited summary_fragments on EPUB plain-text heading-only cores without changing input_hash, while enforcing body overviews", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ub-bs-epub-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const workspaceDir = path.join(root, ".understand-book", "epub-book");
+  mkdirSync(workspaceDir, { recursive: true });
+  const sourceTxtPath = path.join(workspaceDir, "source.txt");
+  const p1 = "食用方法";
+  const p2Heading = "背景说明";
+  const p2Body = "本仓库包含一些 latex 公式，查看文档最简便的方法是访问网页版。";
+  const p3 = "6.10 双向循环神经网络";
+  const canonical = `${p1}\n\n${p2Heading}\n\n${p2Body}\n\n${p3}\n`;
+  const s1 = 0, e1 = p1.length;
+  const s2h = e1 + 2, e2h = s2h + p2Heading.length;
+  const s2b = e2h + 2, e2b = s2b + p2Body.length;
+  const s3 = e2b + 2, e3 = s3 + p3.length;
+  writeFileSync(sourceTxtPath, canonical, "utf8");
+  writeFileSync(path.join(workspaceDir, "source_manifest.json"), JSON.stringify({
+    book_id: "epub-book",
+    canonical_source: {
+      kind: "epub", path: "book.epub", snapshot_path: "source.epub",
+      truth_file: "source.txt", participates_in_lid: true, citation_anchor: "lid",
+    },
+    attachments: [],
+  }));
+  writeFileSync(path.join(workspaceDir, "profile_metadata.json"), JSON.stringify({
+    header: {
+      book_id: "epub-book", book_version: "v1", profile_id: "technical_learning",
+      profile_version: "technical_learning_v0", core_schema_version: "core_v0", generated_at: "1970-01-01T00:00:00.000Z",
+    },
+  }));
+  const lidNodes: LidNode[] = [
+    { lid: "1", path: [1], kind: "chapter", span: { start: s1, end: e2b }, children: ["1.1", "1.2"] },
+    { lid: "1.1", path: [1, 1], kind: "section", span: { start: s1, end: e1 }, children: ["1.1.1"] },
+    { lid: "1.1.1", path: [1, 1, 1], kind: "paragraph", span: { start: s1, end: e1 }, children: [] },
+    { lid: "1.2", path: [1, 2], kind: "section", span: { start: s2h, end: e2b }, children: ["1.2.1", "1.2.2"] },
+    { lid: "1.2.1", path: [1, 2, 1], kind: "paragraph", span: { start: s2h, end: e2h }, children: [] },
+    { lid: "1.2.2", path: [1, 2, 2], kind: "paragraph", span: { start: s2b, end: e2b }, children: [] },
+    { lid: "2", path: [2], kind: "chapter", span: { start: s3, end: e3 }, children: ["2.1"] },
+    { lid: "2.1", path: [2, 1], kind: "paragraph", span: { start: s3, end: e3 }, children: [] },
+  ];
+  writeFileSync(path.join(workspaceDir, "base.json"), JSON.stringify({
+    book_id: "epub-book", lid_nodes: lidNodes, graph_nodes: [], graph_edges: [],
+  }));
+  const header = { book_id: "epub-book", profile_id: "technical_learning" };
+  writeFileSync(path.join(workspaceDir, "discourse_index.json"), JSON.stringify({ header, items: [] }));
+  writeFileSync(path.join(workspaceDir, "formula_semantics.json"), JSON.stringify({ header, items: [] }));
+
+  const target = resolveAutomaticBuildTarget(workspaceDir, root);
+  for (const prerequisite of ["pass1", "profile_sidecar"] as const) {
+    for (let round = 0; round < 8; round++) {
+      const state = buildAutomaticBuildSnapshot(target).stages.find(item => item.stage === prerequisite)!;
+      if (!state.pending_tasks.length) break;
+      freezeAutomaticBuildStagePolicySet(target, state.policy_set!);
+      for (const id of state.pending_tasks) {
+        const generation = state.generation_tasks![id];
+        if (generation.kind === "pass1") {
+          freezePass1ShadowTask(target, generation.task);
+          writePass1ProductionTaskArtifact({ target, policy_generation_id: generation.task.policy_generation_id, work_unit_id: id, marker: "EPUB claim" });
+        } else if (generation.kind === "profile_sidecar_fast_path") {
+          freezeProfileSidecarSemanticFastPathTask(target, generation.task);
+          writeProfileSidecarSemanticFastPathCandidate({
+            target, source: canonical, task: generation.task,
+            candidate: { discourse_items: [{ lid: generation.task.packet.visible_lids[0], mode: "informative", relations: [] }] },
+            provenance: { executor: "epub-fixture", attempt: 1, generated_at: "2026-10-01T00:00:00.000Z" },
+          });
+        } else throw new Error("unexpected prerequisite task");
+      }
+    }
+    expect(runAutomaticBuildCloseStage(workspaceDir, root, prerequisite, { quality_profile: "full" })).toMatchObject({ status: "closed" });
+  }
+
+  const getStage = () => buildAutomaticBuildSnapshot(target).stages.find(s => s.stage === "book_structure")!;
+  freezeAutomaticBuildStagePolicySet(target, getStage().policy_set!);
+  const outlineGen = Object.values(getStage().generation_tasks!)[0];
+  if (outlineGen.kind !== "book_structure") throw new Error("expected outline");
+  freezeBookStructureGenerationTask(target, outlineGen.task);
+  writeBookStructureGenerationCandidate({
+    target, task: outlineGen.task, candidate: structureProductionResponse(outlineGen.task),
+    provenance: { executor: "epub-fixture", attempt: 1, generated_at: "2026-10-01T00:00:01.000Z" },
+  });
+
+  const fragments = Object.values(getStage().generation_tasks!).flatMap(g =>
+    g.kind === "book_structure" && g.task.descriptor.kind === "structure_fragment" ? [g.task] : []);
+  const epubHeadingTask = fragments.find(t => "core_leaf_lids" in t.input && t.input.core_leaf_lids.includes("1.1.1"))!;
+  const epubBodyTask = fragments.find(t => "core_leaf_lids" in t.input && t.input.core_leaf_lids.includes("1.2.2"))!;
+  const epubHeadingChapterTask = fragments.find(t => "core_leaf_lids" in t.input && t.input.core_leaf_lids.includes("2.1"))!;
+  expect(bookStructureReferenceScope(epubHeadingTask.input).evidence_by_unit["1"]).toContain("1.1.1");
+
+  freezeBookStructureGenerationTask(target, epubHeadingTask);
+  expect(() => writeBookStructureGenerationCandidate({
+    target, task: epubHeadingTask,
+    candidate: {
+      version: "book_structure_fragment_observation.v1", parent_unit_lid: "1",
+      summary_fragments: [], candidate_key_stops: [], role_hints: [], dependency_hints: [], evidence_lids: [],
+    },
+    provenance: { executor: "epub-heading-empty", attempt: 1, generated_at: "2026-12-02T08:00:00.000Z" },
+  })).not.toThrow();
+
+  freezeBookStructureGenerationTask(target, epubHeadingChapterTask);
+  expect(() => writeBookStructureGenerationCandidate({
+    target, task: epubHeadingChapterTask,
+    candidate: {
+      version: "book_structure_fragment_observation.v1", parent_unit_lid: "2",
+      summary_fragments: [{ text: "本章标题页。", evidence_lids: ["2.1"] }],
+      candidate_key_stops: [], role_hints: ["setup"], dependency_hints: [], evidence_lids: ["2.1"],
+    },
+    provenance: { executor: "epub-heading-cited", attempt: 1, generated_at: "2026-12-02T08:00:01.000Z" },
+  })).not.toThrow();
+
+  freezeBookStructureGenerationTask(target, epubBodyTask);
+  expect(() => writeBookStructureGenerationCandidate({
+    target, task: epubBodyTask,
+    candidate: {
+      version: "book_structure_fragment_observation.v1", parent_unit_lid: "1",
+      summary_fragments: [], candidate_key_stops: [], role_hints: [], dependency_hints: [], evidence_lids: [],
+    },
+    provenance: { executor: "epub-body-empty", attempt: 1, generated_at: "2026-12-02T08:00:02.000Z" },
+  })).toThrow(/discovery body needs a grounded overview/);
+}, 120000);
+
+it("surfaces explicit version requirement in executor V3 output_contract for structure_fragment without altering prompt_sha256", () => {
+  expect(createHash("sha256").update(STRUCTURE_DISCOVERY_PROMPT, "utf8").digest("hex"))
+    .toBe("e095216021f2a48716fd105ec618f6b2732916813b8d21c5cb870e6c7d95f139");
+
+  const registryRoot = mkdtempSync(path.join(tmpdir(), "ub-bs-contract-"));
+  const priorRegistry = process.env.UNDERSTAND_BOOK_AUTOMATIC_BUILD_DRIVER_ROOT;
+  process.env.UNDERSTAND_BOOK_AUTOMATIC_BUILD_DRIVER_ROOT = registryRoot;
+  try {
+    const f = structureProductionFixture(1);
+    const outline = Object.values(f.get().generation_tasks!)[0];
+    if (outline.kind !== "book_structure") throw Error("outline");
+    f.submit(outline.task);
+
+    const buildPlan = confirmedStandardBuildPlan(f.source, f.root);
+    const plan = automaticBuildPlan(f.source, f.root, {
+      requested_workers: 1, available_agent_slots: 1, build_plan: buildPlan,
+    });
+    const next = automaticBuildNext(f.source, f.root, 1, {
+      now: "2026-12-02T08:00:00.000Z",
+      accepted_plan_digest: plan.preflight!.descriptor_plan_digest,
+      available_agent_slots: 1,
+      executor_dispatches: true,
+      build_plan: buildPlan,
+    });
+    if (!("dispatches" in next.action) || !next.action.dispatches?.length) {
+      throw new Error("expected structure_fragment dispatch");
+    }
+    let session = openAutomaticBuildExecutorSessionV3(next.action.dispatches[0].opaque_handoff_ref, {
+      now: "2026-12-02T08:00:01.000Z",
+    });
+    if (session.action.kind === "DELIVER_INPUT") {
+      let batch = nextAutomaticBuildExecutorInput(session.action.next_request);
+      while (batch.action.kind === "INPUT_BATCH" && !batch.action.batch.final_for_generation) {
+        batch = nextAutomaticBuildExecutorInput({
+          version: "automatic_build_executor_input_next_request.v4",
+          opaque_session_ref: batch.action.batch.opaque_session_ref,
+          generation_input_ref: batch.action.batch.generation_input_ref,
+          ack_through_ordinal: batch.action.batch.last_ordinal,
+        });
+      }
+      if (batch.action.kind !== "INPUT_BATCH") throw new Error("expected final INPUT_BATCH");
+      session = startAutomaticBuildExecutorGeneration({
+        version: "automatic_build_executor_generation_start_request.v3",
+        opaque_session_ref: batch.action.batch.opaque_session_ref,
+        generation_input_ref: batch.action.batch.generation_input_ref,
+        confirmed_through_ordinal: batch.action.batch.last_ordinal,
+      }, { now: "2026-12-02T08:00:02.000Z" });
+    }
+    expect(session.action.kind).toBe("GENERATE");
+    if (session.action.kind !== "GENERATE") throw new Error("expected GENERATE");
+    expect(session.action.output_contract).toMatchObject({
+      version: "automatic_build_semantic_candidate_contract.v3",
+      stage: "book_structure",
+      work_unit_kind: "structure_fragment",
+    });
+    expect((session.action.output_contract as { candidate_schema_requirement?: string }).candidate_schema_requirement)
+      .toContain('"version": "book_structure_fragment_observation.v1"');
+  } finally {
+    if (priorRegistry === undefined) delete process.env.UNDERSTAND_BOOK_AUTOMATIC_BUILD_DRIVER_ROOT;
+    else process.env.UNDERSTAND_BOOK_AUTOMATIC_BUILD_DRIVER_ROOT = priorRegistry;
+    rmSync(registryRoot, { recursive: true, force: true });
+  }
 }, 120000);

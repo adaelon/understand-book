@@ -8,7 +8,7 @@ import { renderBookStructureRelationInput, validateBookStructureRelationSelectio
 import { validateBookStructureRelationDelta, type BookStructureRelationInput, type BookStructureRelationDelta } from "./book-structure-relations";
 import { bookStructureReferenceScope } from "./book-structure-evidence";
 import { collectStructureCandidates, type StructureCandidateContribution, type StructureCandidateCatalog } from "./book-structure-candidates";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AutomaticBuildTarget, BuildTargetRefV2 } from "./build-orchestrator";
 import {
@@ -179,6 +179,8 @@ export function renderBookStructureGenerationTaskInput(
   }
 }
 
+const unitTaskMemo = new WeakMap<object, Map<string, BookStructureGenerationTaskV1>>();
+
 export function createBookStructureGenerationTask(input: {
   execution_profile?: BuildExecutionProfileV1;
   target_ref: BuildTargetRefV2;
@@ -191,6 +193,31 @@ export function createBookStructureGenerationTask(input: {
   allowed_evidence_lids: string[];
   output_role: BookStructureGenerationOutputRoleV1;
 }): BookStructureGenerationTaskV1 {
+  const canMemoUnitTask = (input.output_role === "unit_observation" || input.output_role === "unit_artifact")
+    && typeof input.generation_input === "object" && input.generation_input !== null;
+  let memoKey: string | undefined;
+  if (canMemoUnitTask) {
+    memoKey = JSON.stringify([
+      (input.execution_profile ?? CODEX_BUILD_EXECUTION_PROFILE_V1).profile_id,
+      input.target_ref,
+      input.policy_generation_id,
+      input.descriptor,
+      input.parent_unit_lid,
+      input.parent_content_hash,
+      input.source_range,
+      input.allowed_evidence_lids,
+      input.output_role,
+    ]);
+    const hit = unitTaskMemo.get(input.generation_input)?.get(memoKey);
+    if (hit) {
+      return {
+        ...hit,
+        descriptor: structuredClone(hit.descriptor),
+        source_range: { ...hit.source_range },
+        allowed_evidence_lids: [...hit.allowed_evidence_lids],
+      };
+    }
+  }
   assertPolicyGenerationId(input.policy_generation_id, "BookStructure task policy_generation_id");
   if (!SHA256.test(input.parent_content_hash)) {
     throw new Error("BookStructure task parent_content_hash must be a SHA-256 digest");
@@ -225,6 +252,11 @@ export function createBookStructureGenerationTask(input: {
   const rendered = renderBookStructureGenerationTaskInput(unsigned);
   if (sha256(rendered) !== descriptor.input_hash) {
     throw new Error("BookStructure generation task input does not match its descriptor proof");
+  }
+  if (canMemoUnitTask && memoKey) {
+    let bucket = unitTaskMemo.get(input.generation_input);
+    if (!bucket) { bucket = new Map(); unitTaskMemo.set(input.generation_input, bucket); }
+    bucket.set(memoKey, unsigned);
   }
   return unsigned;
 }
@@ -562,6 +594,34 @@ function validateUnitOutput(
   };
 }
 
+function normalizeStructureHeadingTitle(value: string): string {
+  return value.trim().replace(/^#{1,6}\s+/u, "").replace(/\s+#+\s*$/u, "").trim();
+}
+
+function hasDiscoveryBodyCore(
+  input: BookStructureFragmentInputV1,
+  allowed: ReadonlySet<string>,
+): boolean {
+  const headingTitles = new Set(
+    [input.discovery?.section_title, input.title, ...input.title_path]
+      .filter((item): item is string => typeof item === "string")
+      .map(normalizeStructureHeadingTitle)
+      .filter((item) => item.length > 0),
+  );
+  const excerptByLid = new Map(input.excerpts.map((excerpt) => [excerpt.lid, excerpt.text]));
+  return input.core_leaf_lids.some((lid) => {
+    if (!allowed.has(lid)) return false;
+    const raw = excerptByLid.get(lid);
+    if (typeof raw !== "string") return true;
+    const trimmed = raw.trim();
+    if (!trimmed || /^#{1,6}\s/u.test(trimmed)) return false;
+    if (!/\r?\n/u.test(trimmed) && headingTitles.has(normalizeStructureHeadingTitle(trimmed))) {
+      return false;
+    }
+    return true;
+  });
+}
+
 function validateObservation(
   value: unknown,
   task: BookStructureGenerationTaskV1,
@@ -614,7 +674,7 @@ function validateObservation(
   const stops = record.candidate_key_stops.map((item, index) => keyStop(item, allowed, "candidate_key_stops[" + index + "]", discovery));
   if (discovery && new Set(stops.map(s => s.id)).size !== stops.length) throw new Error("duplicate discovery candidate ID");
   const coreHasBody = "core_leaf_lids" in task.input
-    ? task.input.core_leaf_lids.some(lid => allowed.has(lid))
+    ? (discovery ? hasDiscoveryBodyCore(task.input, allowed) : task.input.core_leaf_lids.some(lid => allowed.has(lid)))
     : allowed.size > 0;
   if (discovery && coreHasBody && !record.summary_fragments.length) {
     failCandidateValidation("schema_invalid", "summary_fragments",
@@ -860,7 +920,23 @@ export function writeBookStructureGenerationCandidate(input: {
       throw new Error("policy_generation_conflict: BookStructure current input changed");
     task = current.task;
   }
-  const payload = payloadForCandidate(input.target, task, input.candidate);
+  return commitBookStructureCandidate(input.target, task, input.candidate, input.provenance);
+}
+
+/** An isolated build advances its plan only after every issued task in the wave has returned. */
+export function writeIssuedBookStructureCandidate(input: {
+  target: AutomaticBuildTarget;
+  task: BookStructureGenerationTaskV1;
+  candidate: unknown;
+  provenance: SemanticArtifactProvenanceV2;
+}): SemanticArtifactEnvelopeV3<BookStructureGenerationPayloadV1> {
+  const task = validateBookStructureGenerationTask(input.target, input.task);
+  return commitBookStructureCandidate(input.target, task, input.candidate, input.provenance);
+}
+
+function commitBookStructureCandidate(target: AutomaticBuildTarget, task: BookStructureGenerationTaskV1,
+  candidate: unknown, provenance: SemanticArtifactProvenanceV2) {
+  const payload = payloadForCandidate(target, task, candidate);
   const envelope = buildSemanticArtifactEnvelopeV3({
     target: task.target_ref,
     stage: "book_structure",
@@ -868,10 +944,10 @@ export function writeBookStructureGenerationCandidate(input: {
     input_hash: task.descriptor.input_hash,
     policy_generation_id: task.policy_generation_id,
     semantic_contract: semanticContractFromExtractionPolicy(task.descriptor.policy_fingerprint),
-    provenance: input.provenance,
+    provenance,
     payload,
   });
-  writeAutomaticBuildGenerationArtifact(input.target, envelope);
+  writeAutomaticBuildGenerationArtifact(target, envelope);
   return envelope;
 }
 
@@ -912,10 +988,71 @@ function readBookStructureGenerationEnvelope(
   return { task, envelope: value as SemanticArtifactEnvelopeV3<BookStructureGenerationPayloadV1> };
 }
 
+const MAX_CACHED_UNIT_ARTIFACTS = 8192;
+const validatedUnitArtifactCache = new Map<string, {
+  mtimeMs: number;
+  size: number;
+  bindingKey: string;
+  artifact: SemanticArtifactEnvelopeV3<BookStructureGenerationPayloadV1>;
+}>();
+
 export function readBookStructureGenerationArtifact(
   target: AutomaticBuildTarget,
   taskValue: BookStructureGenerationTaskV1,
 ): SemanticArtifactEnvelopeV3<BookStructureGenerationPayloadV1> | undefined {
+  if (taskValue.output_role === "unit_observation" || taskValue.output_role === "unit_artifact") {
+    const task = validateBookStructureGenerationTask(target, taskValue);
+    const file = automaticBuildGenerationArtifactPath(
+      target,
+      "book_structure",
+      task.policy_generation_id,
+      task.descriptor.work_unit_id,
+    );
+    let stat: ReturnType<typeof statSync>;
+    try {
+      stat = statSync(file);
+    } catch {
+      validatedUnitArtifactCache.delete(file);
+      return undefined;
+    }
+    const bindingKey = JSON.stringify([
+      target.target_ref,
+      task.policy_generation_id,
+      task.descriptor.work_unit_id,
+      task.descriptor.input_hash,
+      task.parent_content_hash,
+      task.descriptor.policy_fingerprint,
+    ]);
+    const mtimeMs = Number(stat.mtimeMs);
+    const size = Number(stat.size);
+    const hit = validatedUnitArtifactCache.get(file);
+    if (hit && hit.mtimeMs === mtimeMs && hit.size === size && hit.bindingKey === bindingKey) {
+      return hit.artifact;
+    }
+    const value = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    const inspected = inspectSemanticArtifact<BookStructureGenerationPayloadV1>(
+      value as BookStructureGenerationPayloadV1,
+      {
+        target: task.target_ref,
+        stage: "book_structure",
+        work_unit_id: task.descriptor.work_unit_id,
+        input_hash: task.descriptor.input_hash,
+        policy_generation_id: task.policy_generation_id,
+        semantic_contract: semanticContractFromExtractionPolicy(task.descriptor.policy_fingerprint),
+      },
+    );
+    if (inspected.format !== "v3" || !inspected.policy_fresh) {
+      throw new Error("BookStructure generation artifact identity is stale");
+    }
+    const envelope = value as SemanticArtifactEnvelopeV3<BookStructureGenerationPayloadV1>;
+    const validated = { ...envelope, payload: validateStoredPayload(target, task, envelope.payload) };
+    if (validatedUnitArtifactCache.size >= MAX_CACHED_UNIT_ARTIFACTS) {
+      const oldest = validatedUnitArtifactCache.keys().next().value;
+      if (oldest !== undefined) validatedUnitArtifactCache.delete(oldest);
+    }
+    validatedUnitArtifactCache.set(file, { mtimeMs, size, bindingKey, artifact: validated });
+    return validated;
+  }
   const read = readBookStructureGenerationEnvelope(target, taskValue);
   if (!read) return undefined;
   return { ...read.envelope, payload: validateStoredPayload(target, read.task, read.envelope.payload) };
@@ -937,13 +1074,30 @@ export function readBookStructureOrganizationState(
     storedOrganizationAction(read.envelope.payload));
 }
 
+let candidateCatalogMemo: {
+  digest: string;
+  catalog: StructureCandidateCatalog;
+} | undefined;
+
 /** Reuse current tasks supplied by the router; historical task files alone are not freshness evidence. */
 export function readStructureCandidateCatalog(target: AutomaticBuildTarget,
-  currentTasks: BookStructureGenerationTaskV1[], sections: string[] = []): StructureCandidateCatalog {
-  const contributions: StructureCandidateContribution[] = currentTasks.map(task => {
+  currentTasks: BookStructureGenerationTaskV1[], sections: string[] = [],
+  prevalidatedArtifacts?: ReadonlyMap<string, SemanticArtifactEnvelopeV3<BookStructureGenerationPayloadV1>>): StructureCandidateCatalog {
+  const resolved = currentTasks.map(task => {
     if (task.output_role !== "unit_artifact" && task.output_role !== "unit_observation") throw new Error("candidate reuse requires a unit card or fragment contribution");
-    const accepted = readBookStructureGenerationArtifact(target, task);
+    const accepted = prevalidatedArtifacts?.get(task.descriptor.work_unit_id) ?? readBookStructureGenerationArtifact(target, task);
     if (!accepted) throw new Error(`missing accepted candidate contribution: ${task.descriptor.work_unit_id}`);
+    return { task, accepted };
+  });
+  const digest = createHash("sha256")
+    .update(JSON.stringify([
+      target.target_ref,
+      sections,
+      resolved.map(r => [r.task.descriptor.work_unit_id, r.task.parent_unit_lid, r.accepted.artifact_hash]),
+    ]))
+    .digest("hex");
+  if (candidateCatalogMemo?.digest === digest) return candidateCatalogMemo.catalog;
+  const contributions: StructureCandidateContribution[] = resolved.map(({ task, accepted }) => {
     const payload = accepted.payload;
     const stops = task.output_role === "unit_artifact"
       ? (payload as BookStructureUnitArtifact).output.unit_card.candidate_key_stops
@@ -951,5 +1105,7 @@ export function readStructureCandidateCatalog(target: AutomaticBuildTarget,
     return { contribution_ref: task.descriptor.work_unit_id, unit_lid: task.parent_unit_lid,
       stops, reference_scope: bookStructureReferenceScope(task.input) };
   });
-  return collectStructureCandidates(contributions, sections);
+  const catalog = collectStructureCandidates(contributions, sections);
+  candidateCatalogMemo = { digest, catalog };
+  return catalog;
 }

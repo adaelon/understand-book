@@ -53,10 +53,10 @@ function keyOfSpan(span: { start: number; end: number }): string {
   return `${span.start}:${span.end}`;
 }
 
-function lidByImageSpan(lidNodes: LidNode[]): Map<string, string> {
+function lidByAssetSpan(lidNodes: LidNode[]): Map<string, string> {
   const out = new Map<string, string>();
   for (const node of lidNodes) {
-    if (node.kind === "image") out.set(keyOfSpan(node.span), node.lid);
+    if (!node.children.length && (node.kind === "image" || node.kind === "paragraph")) out.set(keyOfSpan(node.span), node.lid);
   }
   return out;
 }
@@ -173,7 +173,7 @@ function unavailableEntry(
 }
 
 export function buildAssetManifest(input: BuildAssetManifestInput): AssetManifest {
-  const lidBySpan = lidByImageSpan(input.lid_nodes);
+  const lidBySpan = lidByAssetSpan(input.lid_nodes);
   const isEpub = /\.epub$/i.test(input.book_path);
   const epubFiles = isEpub ? unzipSync(new Uint8Array(readFileSync(input.book_path))) : null;
   const images: ImageAssetManifestEntry[] = [];
@@ -185,7 +185,7 @@ export function buildAssetManifest(input: BuildAssetManifestInput): AssetManifes
   }
 
   for (const block of input.source_blocks) {
-    if (block.assetKind !== "image" || !block.image || !block.span) continue;
+    if (!block.image || !block.span) continue;
     const lid = lidBySpan.get(keyOfSpan(block.span));
     if (!lid) continue;
 

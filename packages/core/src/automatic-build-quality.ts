@@ -260,7 +260,7 @@ function strings(value: unknown): string[] {
   return [];
 }
 
-function lowInformationItems(value: unknown): number {
+export function lowInformationItems(value: unknown): number {
   const pattern = /(?:以相邻原文为准|结合上下文理解|provides context|as described above|refer to the surrounding text)/i;
   return strings(value).filter((item) => pattern.test(item)).length;
 }

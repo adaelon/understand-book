@@ -784,6 +784,7 @@ export interface AutomaticBuildSemanticCandidateContractV2 {
 
 export interface AutomaticBuildSemanticCandidateContractV3 {
   source_review_requirement?: string;
+  candidate_schema_requirement?: string;
   version: "automatic_build_semantic_candidate_contract.v3";
   format: "strict_json";
   encoding: "utf-8";
@@ -2491,6 +2492,10 @@ function semanticCandidateContractV3(
     input_hash: descriptor.input_hash,
     ...(descriptor.stage === "teaching_publish" ? { source_review_requirement:
       "For each final review sample, verify every LID in the input sample's evidence_lids, including additional coverage evidence. Cite each verified LID in that sample's source_bindings. This applies to both pass and fail: report fail when the evidence does not support the claim." } : {}),
+    ...(descriptor.stage === "book_structure" && descriptor.kind === "structure_fragment" ? {
+      candidate_schema_requirement:
+        'Top-level candidate JSON MUST include "version": "book_structure_fragment_observation.v1" and exact required keys: ["version", "parent_unit_lid", "summary_fragments", "candidate_key_stops", "role_hints", "dependency_hints", "evidence_lids"].',
+    } : {}),
   };
 }
 
