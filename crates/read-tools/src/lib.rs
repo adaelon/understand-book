@@ -7027,6 +7027,28 @@ impl Book {
             .lid_nodes
             .iter()
             .map(|n| {
+    /// Source navigation without per-node graph statistics.
+    pub fn manifest_tree(&self) -> Vec<ManifestNode> {
+        self
+            .base
+            .lid_nodes
+            .iter()
+            .map(|n| ManifestNode {
+                lid: n.lid.clone(),
+                children: n.children.clone(),
+                span: n.span.clone(),
+                kind: n.kind.clone(),
+                title: if !n.children.is_empty()
+                    || matches!(n.kind, NodeKind::Chapter | NodeKind::Section)
+                {
+                    self.source_node_first_line(n).ok().flatten()
+                } else {
+                    None
+                },
+            })
+            .collect()
+    }
+
                 let prefix = format!("{}.", n.lid);
                 let leaf_count = self
                     .base

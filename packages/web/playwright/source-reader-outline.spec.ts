@@ -116,3 +116,57 @@ test('mobile contents reveal the current chapter and close after navigation', as
   expect((await dialog.getByLabel('原文阅读区').boundingBox())!.height).toBeGreaterThan(670);
   await page.screenshot({ path: info.outputPath('source-reader-mobile.png') });
 });
+
+
+// Exact canonical spans from the calibrated Fudan lecture. The cited paragraph
+// lies on the third slide and keeps its original LID while either contents view is open.
+test('Fudan contents keep the cited slide current in original and grouped modes', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const title = '正态分布曲线下面积';
+  const raw = [[16,4101,4404],[17,4408,4816],[18,4820,5019]].map(([index,start,end]) => ({
+    lid:`1.2.${index}`, kind:'section', depth:2, title, span:{ start,end },
+  }));
+  const grouped = [{ ...raw[0], span:{ start:4101,end:5019 } }];
+  const cited = '1.2.18.1';
+  await page.goto('/playwright/fixtures/outline-follow.html');
+  await page.evaluate(([items, original, lid, start]) => (window as any).outlineFixture.slides(items,original,lid,start),
+    [grouped, raw, cited, 4820] as const);
+  const main = page.getByRole('navigation', { name:'书籍目录' });
+  await expect(main.getByRole('button')).toHaveCount(1);
+  await expect(main.getByRole('button')).toHaveAttribute('aria-current','location');
+  await page.getByRole('button', { name:'原始标题' }).click();
+  await expect(main.getByRole('button')).toHaveCount(3);
+  await expect(main.getByRole('button').nth(2)).toHaveAttribute('aria-current','location');
+
+  let anchor: string | undefined;
+  await page.route('**/api/agent/source.resolve', route => route.fulfill({ json: {
+    source_ref_id:'source_ref_methods', label:title, material_title:'复旦统计（校准版）', highlighted_quote:title,
+    context_before:'',context_after:'',stale:false,can_open_in_reader:true,
+  } }));
+  await page.route('**/api/agent/source.read', route => {
+    const request = route.request().postDataJSON(); anchor = request.anchor_lid;
+    const opening = !anchor;
+    const entry = opening ? raw[2] : raw.find(item => item.lid === anchor)!;
+    const focus = entry.lid + '.1';
+    return route.fulfill({ json:{ source_ref_id:'source_ref_methods',source_lid:cited,focus_lid:focus,
+      segments:[{ ...segment(focus,'### ' + title,opening), start:entry.span.start }],
+      previous_lid:null,next_lid:null,...(request.include_outline ? {outline:grouped,raw_outline:raw}:{}),
+    } });
+  });
+  await page.goto('/agent-source-visual.html');
+  await page.locator('.agent-source-button').first().click();
+  const dialog = page.getByRole('dialog', { name:'回答来源' });
+  const nav = dialog.getByRole('navigation', { name:'原文目录' });
+  const active = nav.locator('[aria-current="location"]');
+  await expect(active).toHaveAttribute('data-outline-lid',raw[0].lid);
+  await expect(dialog.locator(`[data-source-lid="${cited}"]`)).toBeInViewport();
+  await page.screenshot({path:info.outputPath('fudan-grouped-contents.png')});
+  await nav.getByRole('button', { name:'原始标题' }).click();
+  await expect(active).toHaveAttribute('data-outline-lid',raw[2].lid);
+  await expect(dialog.locator(`[data-source-lid="${cited}"]`)).toBeInViewport();
+  await page.screenshot({path:info.outputPath('fudan-original-headings.png')});
+  await nav.getByRole('button', { name:'原始标题' }).click();
+  await active.click();
+  await expect.poll(() => anchor).toBe(raw[0].lid);
+  await expect(dialog.locator('[data-source-lid="1.2.16.1"]')).toBeInViewport();
+});

@@ -236,6 +236,7 @@ fn board_source_window_cross_book_retains_publication_and_opens_the_browsed_posi
     let mut metadata: Value = serde_json::from_slice(&fs::read(&metadata_path).unwrap()).unwrap();
     metadata["title"]["value"] = json!("New edition");
     fs::write(metadata_path, metadata.to_string()).unwrap();
+    fs::write(f.input.path().join("a.outline.json"), json!({"entries":[{"lid":"1.2","title":"新版目录"}]}).to_string()).unwrap();
     let newer = {
         let mut library = f.library.lock().unwrap();
         let newer = library.publish(&f.input.path().join("a")).unwrap().reference;
@@ -247,6 +248,11 @@ fn board_source_window_cross_book_retains_publication_and_opens_the_browsed_posi
     assert_eq!(read["published_book_ref"], json!(f.a));
     assert_eq!(read["focus_lid"], "1.40");
     assert!(read["segments"].as_array().unwrap().iter().any(|segment| segment["text"].as_str().unwrap().contains("needle 40")));
+    let new_binding = runtime::orchestrator::SourceBinding { publication_id:Some(newer.publication_id.clone()), ..binding.clone() };
+    let new_read = crate::cross_book::source_window(&f.library, "alice", &new_binding, &json!({})).unwrap();
+    assert_eq!(new_read["outline"][0]["title"], "新版目录");
+    assert_eq!(new_read["outline"][0]["lid"], "1.2");
+    assert_ne!(read["outline"], new_read["outline"]);
     let open = crate::cross_book::source_view_at(&f.library, "alice", &binding, true, Some("1.40")).unwrap();
     let url = url::Url::parse(&format!("https://reader.example{}", open["source_url"].as_str().unwrap())).unwrap();
     let query: BTreeMap<_, _> = url.query_pairs().into_owned().collect();

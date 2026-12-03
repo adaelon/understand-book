@@ -415,6 +415,9 @@ const sourceManifest = ref<SourceManifestV2 | null>(null);
 const pdfSourceMap = ref<PdfSourceMap | null>(null);
 const pdfRuntimeError = ref<string | null>(null);
 const outlineItems = ref<OutlineItem[]>([]);
+const rawOutline = ref<OutlineItem[]>();
+const showRawOutline = ref(false);
+const visibleOutline = computed(() => showRawOutline.value && rawOutline.value ? rawOutline.value : outlineItems.value);
 const titleByLid = ref<Map<string, string>>(new Map());
 const viewport = ref<Viewport | null>(null);
 let readerInteractionRevision = 0;
@@ -1015,8 +1018,9 @@ function fail(e: unknown) {
 // 读位感:anchor 在叶序中的位置 → 进度%;章节 = anchor 顶层段(LID 首段)。
 const readingAnchorLid = computed(() => currentReadingLid.value ?? viewport.value?.top_lid ?? null);
 const outlineAnchorLid = computed(() => outlineNavigationLid.value ?? readingAnchorLid.value);
-const outlineAnchorOffset = computed(() => sourceManifestTree.value?.tree.find(node => node.lid === outlineAnchorLid.value)?.span.start);
-const activeOutlineItem = computed(() => activeOutline(outlineItems.value, outlineAnchorLid.value, outlineAnchorOffset.value));
+const sourceStartByLid = computed(() => new Map(sourceManifestTree.value?.tree.map(node => [node.lid, node.span.start])));
+const outlineAnchorOffset = computed(() => sourceStartByLid.value.get(outlineAnchorLid.value ?? ''));
+const activeOutlineItem = computed(() => activeOutline(visibleOutline.value, outlineAnchorLid.value, outlineAnchorOffset.value));
 const activeChapterTitle = computed(() => {
   if (activeOutlineItem.value) return activeOutlineItem.value.title;
   const top = outlineAnchorLid.value?.split('.')[0];
@@ -1498,9 +1502,6 @@ function highlightCardsOf(lid: string): MemoryRecord[] {
     .map(record => groupHighlightForDisplay(record, highlightGroupMembers(record)));
 }
 
-function renderInlineText(s: string): string {
-  return renderInlineMarkdown(s);
-}
 function inlineMathSource(symbol: string): string {
   const trimmed = symbol.trim();
   if (!trimmed) return "";
@@ -1529,7 +1530,7 @@ function isRawAssetSegment(seg: { kind?: NodeKind }): boolean {
 function renderSegmentText(seg: { kind?: NodeKind }, text: string): string {
   if (seg.kind === "table") return renderTableSource(text);
   if (isRawAssetSegment(seg)) return escapeHtml(text);
-  return seg.kind === "formula" ? renderFormulaSource(text) : renderInlineText(text);
+  return seg.kind === "formula" ? renderFormulaSource(text) : renderInlineMarkdown(text, imageRenderSrc(seg.imageAsset));
 }
 
 interface MarkdownHeadingDisplay {
@@ -1940,6 +1941,8 @@ async function openNoteAnswer(record: MemoryRecord) {
   presentationWorkspace.value = null;
   workspaceRef.value?.showAssistant('agent'); requestWorkspaceTab('agent');
   await nextTick();
+  rawOutline.value = manifest.raw_outline;
+  showRawOutline.value = false;
   if (disposed || scope !== noteMaterialKey.value) return;
   if (!await rightRailRef.value?.scrollToTurn(association.turn_id)) banner.value = uiText('原回答当前不可用，已保存的笔记与摘录仍可阅读。');
 }
@@ -2050,7 +2053,7 @@ async function hydrateSegments(lids: string[], supplied?: import('./api').BookTe
         text: t.text,
         kind,
         formula: null,
-        imageAsset: kind === "image" ? imageAssetFor(t.lid) : null,
+        imageAsset: imageAssetFor(t.lid),
       };
     });
 }
@@ -3415,7 +3418,7 @@ function openSourcePreview(target: SourceFocus, origin: 'reader' | 'notes' = 're
       segments: page.map(segment => {
         const range = ranges?.get(segment.lid);
         const offset = focus.ranges ? 0 : displayText(segment).offset;
-        return { lid: segment.lid, text: segment.text, kind: segment.kind,
+        return { lid: segment.lid, text: segment.text, kind: segment.kind, start: sourceStartByLid.value.get(segment.lid),
           highlights: range ? [{ start: range[0] + offset, end: range[1] + offset }] : [] };
       }),
     };
@@ -3436,6 +3439,7 @@ async function openSourceInReader() {
   workspaceRef.value?.showReader();
   if (await doGoto(focus.lid, focus.quote, undefined, focus.ranges) && point?.contextKey === workspaceContextKey.value) {
     readingContinuity.push(point);
+      raw_outline: include_outline ? rawOutline.value : undefined,
     updateReadingReturn();
   }
 }
@@ -6715,6 +6719,8 @@ async function submitOpenBook(dir = bookPickerDir.value) {
     if (localPage.value && !shelfBusy.value) setLocalPage(null);
     return true;
   } catch (e) {
+  rawOutline.value = undefined;
+  showRawOutline.value = false;
     bookPickerError.value = e instanceof Error ? e.message : String(e);
     fail(e);
   } finally {
@@ -7130,7 +7136,10 @@ watch(sending, (next,previous) => { if (previous && !next) {
         v-model:search-query="outlineSearch"
         :book-title="readerBookTitle"
         :title-page-lid="titlePageLid"
-        :outline-items="outlineItems"
+        :outline-items="visibleOutline"
+        :raw-available="!!rawOutline?.length"
+        :show-raw="showRawOutline"
+        @toggle-raw="showRawOutline = !showRawOutline"
         :anchor-offset="outlineAnchorOffset"
         :progress-pct="progressPct"
         :anchor-lid="outlineAnchorLid"

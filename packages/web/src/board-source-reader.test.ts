@@ -46,6 +46,23 @@ beforeEach(() => {
 afterEach(() => { view?.unmount(); view = undefined; document.body.innerHTML = ''; vi.restoreAllMocks(); });
 
 describe('continuous source reading', () => {
+  it('follows a merged slide range and switches to its original heading without moving the citation', async () => {
+    const first = { lid:'1.2.16', title:'正态分布曲线下面积', depth:2, span:{ start:20, end:40 } };
+    const last = { ...first, lid:'1.2.18', span:{ start:60, end:80 } };
+    const citation = { ...segment('1.2.18.1'), start:65 };
+    vi.mocked(api.boardSourceRead).mockResolvedValueOnce(windowResult({ source_lid:citation.lid, focus_lid:citation.lid,
+      segments:[citation], outline:[{ ...first, span:{ start:20,end:80 } }], raw_outline:[first,last] }));
+    const reader = await open();
+    expect(reader.get('[aria-current="location"]').attributes('data-outline-lid')).toBe(first.lid);
+    await reader.get('.outline-mode').trigger('click');
+    expect(reader.get('[aria-current="location"]').attributes('data-outline-lid')).toBe(last.lid);
+    expect(reader.emitted('position')?.at(-1)).toEqual([citation.lid]);
+    expect(api.boardSourceRead).toHaveBeenCalledOnce();
+    await reader.get('.outline-mode').trigger('click');
+    await reader.get('[aria-current="location"]').trigger('click');
+    expect(api.boardSourceRead).toHaveBeenLastCalledWith({ ...request, anchor_lid:first.lid, direction:'around', include_outline:false });
+  });
+
   it('rejoins the published MLA sentence across inline formulas while retaining per-source highlights', async () => {
     const parts = [
       ['paragraph', '只保存潜变量的依据如下。设键的上投影为 '],

@@ -120,7 +120,7 @@ pub(crate) fn request(
                 let range = crate::EvidenceRange { start_lid: source.start_lid.clone(), end_lid: source.end_lid.clone(), ranges: vec![] };
                 let options = json!({"anchor_lid":query.get("anchor_lid"),"direction":query.get("direction"),
                     "include_outline":query.get("include_outline").is_none_or(|value| value != "false")});
-                return crate::board_api::text_source_window(&publication.book, &format!("{id}:source"), &range, Some(&source.publication), &options);
+                return crate::board_api::text_source_window(&publication.book, publication.directory(), &format!("{id}:source"), &range, Some(&source.publication), &options);
             }
             return Ok(json!(store.course_view(id)?));
         }

@@ -266,7 +266,7 @@ export class ReaderPagination {
           this.scratch = root;
           await checkpoint();
           if (!compiled) {
-            const atomic = ['table', 'code', 'image'].includes(source.kind) || root.classList.contains('formula-display');
+            const atomic = root.classList.contains('focus-object') || ['table', 'code', 'image'].includes(source.kind) || root.classList.contains('formula-display');
             const projection = projectMarkdownDom(root);
             compiled = { source: { lid: source.lid, text: source.text, kind: source.kind }, html: root.outerHTML, semantic: projection?.text ?? '', spans: [], atomic };
             this.compiled.set(cursor.index, compiled);

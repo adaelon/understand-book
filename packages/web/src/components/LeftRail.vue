@@ -17,6 +17,8 @@ const props = defineProps<{
   bookTitle?: string;
   titlePageLid?: string | null;
   outlineItems: OutlineItem[];
+  rawAvailable?: boolean;
+  showRaw?: boolean;
   progressPct: number;
   anchorLid: string | null;
   anchorOffset?: number;
@@ -40,6 +42,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "update:gotoInput", value: string): void;
   (e: "update:searchQuery", value: string): void;
+  (e: "toggle-raw"): void;
   (e: "goto", lid: string): void;
   (e: "paper-minimap-toggle"): void;
   (e: "paper-minimap-mode", mode: ReaderPaperMinimapState["mode"]): void;
@@ -112,7 +115,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   outlineResizeObserver?.disconnect();
 });
-watch(activeOutlineLid, () => {
+watch([activeOutlineLid, () => props.showRaw], () => {
   void scrollActiveOutlineIntoView();
 });
 </script>
@@ -122,6 +125,7 @@ watch(activeOutlineLid, () => {
     <header class="outline-masthead">
       <span v-if="bookTitle" class="outline-kicker">{{ uiText('目录') }}</span>
       <h2 class="outline-book-title" :title="bookTitle">{{ bookTitle || uiText('目录') }}</h2>
+      <button v-if="rawAvailable" type="button" class="outline-mode" :aria-pressed="showRaw" @click="emit('toggle-raw')">{{ uiText('原始标题') }}</button>
     </header>
     <PaperMinimap
       v-if="props.paperEnabled"
@@ -161,7 +165,7 @@ watch(activeOutlineLid, () => {
           :key="item.lid"
           class="outline-item"
           :class="{ active: item.lid === activeOutlineLid }"
-          :style="{ paddingLeft: `${0.45 + item.depth * 0.75}rem` }"
+          :style="{ paddingLeft: `${0.45 + Math.min(item.depth, 4) * 0.75}rem` }"
           :title="item.title"
           :aria-current="item.lid === activeOutlineLid ? 'location' : undefined"
           :aria-busy="item.lid === props.pendingLid || undefined"
@@ -200,6 +204,8 @@ watch(activeOutlineLid, () => {
 
 <style scoped>
 .outline-masthead { margin: 2px 4px 14px; max-block-size: min(22dvh, 9rem); overflow-y: auto; scrollbar-width: thin; }
+.outline-mode { margin-top: 6px; padding: 3px 8px; border: 1px solid var(--hairline); border-radius: 5px; background: var(--reader-card); color: var(--steel); font: 12px var(--sans); cursor: pointer; }
+.outline-mode[aria-pressed=true] { color: var(--brand-accent); border-color: currentColor; }
 .outline-kicker { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; color: var(--steel); font: 600 11px/1.4 var(--sans); }
 .outline-kicker::before { content: ''; width: 16px; height: 2px; background: var(--brand-accent); }
 .outline-book-title { margin: 0; color: var(--charcoal); font: 600 18px/1.45 var(--reader-font, Georgia, serif); overflow-wrap: anywhere; text-wrap: balance; }

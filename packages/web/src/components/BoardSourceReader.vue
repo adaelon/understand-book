@@ -6,6 +6,7 @@ import { bindSceneApi } from '../reader-context';
 import { t as uiText } from '../i18n';
 import { renderSourceMarkdown } from '../md';
 import { isReaderFlowSegment, shouldJoinReaderFlow } from '../reader-flow';
+import { activeOutline } from '../reader-outline';
 import BoardSourceSegment from './BoardSourceSegment.vue';
 import SourceExcerpt from './SourceExcerpt.vue';
 
@@ -15,7 +16,10 @@ const api = bindSceneApi(sharedApi);
 const scroller = ref<HTMLElement>();
 const outlineScroller = ref<HTMLElement>();
 const segments = ref<BoardSourceReadResponse['segments']>([]);
-const outline = ref<NonNullable<BoardSourceReadResponse['outline']>>([]);
+const projectedOutline = ref<BoardSourceReadResponse['outline']>();
+const rawOutline = ref<BoardSourceReadResponse['outline']>();
+const showRaw = ref(false);
+const outline = computed(() => (showRaw.value ? rawOutline.value : projectedOutline.value) ?? []);
 const previous = ref<string | null>(null), next = ref<string | null>(null);
 const currentLid = ref(''), sourceLid = ref('');
 const initialLoading = ref(false), pageLoading = ref<'before' | 'after' | null>(null);
@@ -53,20 +57,8 @@ const readingItems = computed(() => {
   return items;
 });
 
-// Outline lids are canonical tree paths. A heading remains current while reading
-// its descendants, including chapters outside the source's original excerpt.
-const currentHeading = computed(() => {
-  const lid = currentLid.value;
-  let heading = outline.value.find(entry => entry.lid === lid);
-  if (!heading) heading = outline.value.filter(entry => lid.startsWith(`${entry.lid}.`))
-    .sort((a, b) => b.lid.length - a.lid.length)[0];
-  if (!heading) {
-    const index = segments.value.findIndex(segment => segment.lid === lid);
-    const preceding = new Set(segments.value.slice(0, index + 1).map(segment => segment.lid));
-    heading = outline.value.filter(entry => preceding.has(entry.lid)).at(-1);
-  }
-  return heading;
-});
+const currentHeading = computed(() => activeOutline(outline.value, currentLid.value,
+  segments.value.find(segment => segment.lid === currentLid.value)?.start));
 const headingLabel = computed(() => currentHeading.value?.title || props.source.heading_path?.at(-1) || props.source.label);
 
 // Keep the active chapter visible in long books without scrolling the dialog or
@@ -83,7 +75,7 @@ function revealCurrentHeading() {
     list.scrollTop += item.top - top - (bounds.bottom - top - item.height) / 2;
   }
 }
-watch([() => currentHeading.value?.lid, outlineOpen], revealCurrentHeading, { flush: 'post' });
+watch([() => currentHeading.value?.lid, outlineOpen, showRaw], revealCurrentHeading, { flush: 'post' });
 
 function readElements() {
   return [...(scroller.value?.querySelectorAll<HTMLElement>('[data-source-lid]') ?? [])];
@@ -149,7 +141,7 @@ async function read(request: SourceWindowRequest) {
     if (disposed || token !== sequence) return;
     const anchor = direction === 'around' ? null : visibleAnchor();
     publication = result.published_book_ref;
-    if (result.outline) outline.value = result.outline;
+    if (result.outline) { projectedOutline.value = result.outline; rawOutline.value = result.raw_outline; }
     sourceLid.value = result.source_lid;
     if (direction === 'around') {
       segments.value = result.segments;
@@ -192,7 +184,7 @@ async function read(request: SourceWindowRequest) {
   }
 }
 function around(lid?: string) {
-  return read({ anchor_lid: lid, direction: 'around', include_outline: outline.value.length === 0 });
+  return read({ anchor_lid: lid, direction: 'around', include_outline: !projectedOutline.value });
 }
 function loadEdge(direction: 'before' | 'after') {
   if (initialLoading.value || pageLoading.value || error.value) return;
@@ -244,7 +236,7 @@ function backToSource() {
 }
 watch(() => props.readWindow, () => {
   ++sequence; ++assetSequence;
-  segments.value = []; outline.value = []; previous.value = null; next.value = null;
+  segments.value = []; projectedOutline.value = undefined; rawOutline.value = undefined; showRaw.value = false; previous.value = null; next.value = null;
   currentLid.value = ''; sourceLid.value = ''; assets.value = null; publication = undefined;
   assetsRequested = false; loadingImages.value = false; pageLoading.value = null;
   emit('position', undefined);
@@ -263,7 +255,7 @@ onBeforeUnmount(() => { disposed = true; ++sequence; ++assetSequence; if (scroll
     <div class="source-reader-body" :class="{ 'outline-open': outlineOpen }">
       <button v-if="outlineOpen" type="button" class="source-reader-outline-scrim" :aria-label="uiText('收起目录')" tabindex="-1" @click="outlineOpen = false"></button>
       <nav v-if="outlineOpen" ref="outlineScroller" class="source-reader-outline" :aria-label="uiText('原文目录')">
-        <div class="source-reader-outline-heading"><span>{{ uiText('目录') }}</span><button type="button" :aria-label="uiText('收起目录')" @click="outlineOpen = false"><X :size="16" aria-hidden="true" /></button></div>
+        <div class="source-reader-outline-heading"><span>{{ uiText('目录') }}</span><button v-if="rawOutline?.length" type="button" class="outline-mode" :aria-pressed="showRaw" @click="showRaw = !showRaw">{{ uiText('原始标题') }}</button><button type="button" :aria-label="uiText('收起目录')" @click="outlineOpen = false"><X :size="16" aria-hidden="true" /></button></div>
         <p v-if="initialLoading && !outline.length" class="source-reader-outline-empty">{{ uiText('正在加载目录…') }}</p>
         <p v-else-if="!outline.length" class="source-reader-outline-empty">{{ uiText('这份材料没有章节目录') }}</p>
         <button v-for="entry in outline" :key="entry.lid" type="button" :data-outline-lid="entry.lid" :aria-current="entry.lid === currentHeading?.lid ? 'location' : undefined" :style="{ paddingLeft: `${12 + Math.min(entry.depth, 5) * 12}px` }" :title="entry.title" @click="openChapter(entry.lid)">{{ entry.title }}</button>
@@ -302,6 +294,7 @@ onBeforeUnmount(() => { disposed = true; ++sequence; ++assetSequence; if (scroll
 .source-reader-body{display:flex;position:relative;flex:1;min-height:0;min-width:0;overflow:hidden}
 .source-reader-outline{flex:0 0 232px;min-width:0;overflow-y:auto;overscroll-behavior:contain;padding:0 8px 20px;background:color-mix(in srgb,var(--surface-soft) 46%,var(--reader-card));border-right:1px solid var(--hairline);scrollbar-width:thin;scrollbar-color:var(--hairline) transparent}
 .source-reader-outline-heading{display:flex;position:sticky;top:0;z-index:1;align-items:center;justify-content:space-between;padding:8px 10px;background:var(--reader-card);color:var(--stone);font-size:11px;letter-spacing:.08em}.source-reader-outline-heading button{display:grid;place-items:center;width:26px;height:26px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--steel);cursor:pointer}
+.source-reader-outline-heading .outline-mode{width:auto;padding:2px 6px;margin-left:auto;font:12px var(--sans)}.source-reader-outline-heading .outline-mode[aria-pressed=true]{color:var(--brand-accent);background:var(--surface-soft)}
 .source-reader-outline>button{display:block;width:100%;padding:7px 12px;border:0;border-left:2px solid transparent;border-radius:5px;background:transparent;color:var(--slate);font:13px/1.55 var(--sans);text-align:left;overflow-wrap:anywhere;cursor:pointer}
 .source-reader-outline>button:hover{background:var(--surface-soft)}.source-reader-outline>button[aria-current=location]{border-left-color:var(--brand-accent);background:color-mix(in srgb,var(--brand-accent) 8%,var(--reader-card));color:var(--brand-accent);font-weight:550}
 .source-reader-outline-empty{padding:10px 14px;color:var(--stone);font-size:12px;line-height:1.8}

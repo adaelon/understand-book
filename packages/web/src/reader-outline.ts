@@ -8,7 +8,7 @@ export interface OutlineItem {
   title: string;
   span?: { start: number; end: number };
 }
-export type ReaderManifest = SourceManifest & { reader_outline?: OutlineItem[] };
+export type ReaderManifest = SourceManifest & { reader_outline?: OutlineItem[]; raw_outline?: OutlineItem[] };
 
 export function outlineTitle(text: string, fallback: string): string {
   const first = text.split('\n').map(line => line.trim()).find(Boolean);
@@ -17,16 +17,16 @@ export function outlineTitle(text: string, fallback: string): string {
 }
 
 export function readerOutline(manifest: ReaderManifest, fallback: string): OutlineItem[] {
-  if (manifest.reader_outline?.length) return manifest.reader_outline;
+  if (manifest.reader_outline) return manifest.reader_outline;
   return manifest.tree.filter(node => node.children.length > 0 || node.kind === 'chapter' || node.kind === 'section')
-    .map(node => ({ lid: node.lid, kind: node.kind, depth: Math.min(node.lid.split('.').length - 1, 4),
+    .map(node => ({ lid: node.lid, kind: node.kind, depth: node.lid.split('.').length - 1, span: node.span,
       title: outlineTitle(node.title ?? '', fallback) }));
 }
 
-export function activeOutline(items: OutlineItem[], anchor: string | null, offset?: number): OutlineItem | null {
+export function activeOutline<T extends Pick<OutlineItem, 'lid' | 'depth' | 'span'>>(items: T[], anchor: string | null, offset?: number): T | null {
   if (!anchor) return null;
-  return items.filter(item => item.span
-    ? offset !== undefined && offset >= item.span.start && offset < item.span.end
+  return items.filter(item => item.span && offset !== undefined
+    ? offset >= item.span.start && offset < item.span.end
     : anchor === item.lid || anchor.startsWith(`${item.lid}.`))
     .sort((a, b) => b.depth - a.depth)[0] ?? null;
 }

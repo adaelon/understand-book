@@ -73,7 +73,7 @@ pub(crate) fn source_window(library: &Mutex<PublishedLibrary>, owner: &str, bind
     let reference = base_schema::PublishedBookRef { book_id: binding.book_id.clone(),
         publication_id: binding.publication_id.clone().ok_or_else(crate::service_error::missing)? };
     let publication = library.lock().unwrap().load(owner, &reference)?;
-    crate::board_api::source_window(&publication.book, binding, Some(&reference), input)
+    crate::board_api::source_window(&publication.book, publication.directory(), binding, Some(&reference), input)
 }
 
 pub(crate) fn source_view_at(library: &Mutex<PublishedLibrary>, owner: &str, binding: &runtime::orchestrator::SourceBinding, open: bool, target_lid: Option<&str>) -> Result<Value, ToolError> {

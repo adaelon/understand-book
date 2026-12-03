@@ -14,7 +14,10 @@ export function renderPaginationSource(source: PaginationRenderSource): HTMLElem
   root.dataset.lid = source.lid;
   if (source.kind === 'code') { root.className = 'focus-object'; root.textContent = source.text; }
   else if (source.kind === 'table') { root.className = 'focus-object reader-table asset-table'; root.innerHTML = renderTableSource(source.text); }
-  else if (source.kind === 'image') {
+  else if (source.kind === 'paragraph' && source.imageAsset) {
+    root.className = 'focus-object';
+    root.innerHTML = renderInlineMarkdown(source.text, source.imageAsset.url_path);
+  } else if (source.kind === 'image') {
     root.className = 'focus-object';
     const image = document.createElement('img');
     image.alt = source.text.match(/!\[([^\]]*)\]/)?.[1] ?? '';

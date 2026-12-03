@@ -61,6 +61,18 @@ fn dependencies(input: &Path, stage: &Path) -> Result<(), ToolError> {
             copy_file(&input.join(file), stage, file)?;
         }
     }
+    // Seal navigation with the exact edition. Only the slide unit belongs in
+    // the published copy; the operator's document-import record stays local.
+    let mut navigation = read_json(&input.join("reader_outline.json")).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    if let Ok(manual) = read_json(&input.with_extension("outline.json")) {
+        if manual["entries"].is_array() { navigation["entries"] = manual["entries"].clone(); }
+    }
+    if read_json(&input.join("document_import.json")).is_ok_and(|doc| doc["page_unit"] == "slide") {
+        navigation["page_unit"] = json!("slide");
+    }
+    if navigation["entries"].is_array() || navigation["page_unit"] == "slide" {
+        write_json(&stage.join("reader_outline.json"), &navigation)?;
+    }
     if input.join(crate::music_media::MANIFEST).exists() {
         let manifest = crate::music_media::load(input)?;
         if ![base_schema::MusicAssetKind::Recording, base_schema::MusicAssetKind::Score].iter()

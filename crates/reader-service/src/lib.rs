@@ -3834,8 +3834,13 @@ pub fn route_book(
                 Err(reply) => return reply,
             };
             if id == BookToolId::Manifest {
-                let mut manifest = json!(book.manifest());
-                reader_outline::attach(book_dir, &mut manifest);
+                let canonical = book.manifest();
+                let navigation = reader_outline::navigation(book_dir, book, &canonical.tree);
+                let mut manifest = json!(canonical);
+                if navigation.projected { manifest["reader_outline"] = json!(navigation.entries); }
+                if let Some(raw) = navigation.raw {
+                    manifest["raw_outline"] = json!(raw);
+                }
                 return ok_json(&manifest);
             }
             return route_canonical_readonly_book_tool(book, id, input);

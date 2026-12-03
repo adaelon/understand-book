@@ -45,6 +45,20 @@ describe('pagination source alignment', () => {
 describe('local screen lifecycle', () => {
   const layout: PaginationLayout = { width: 700, height: 800, fontSize: 19, fontFamily: 'serif', lineHeight: 1.8 };
   const source: PaginationSource = { lid: '1.1', text: '可选择的 **原文**。', kind: 'paragraph' };
+  it('shows the bundled Science Space thumbnail at its paragraph anchor and preserves the original link', async () => {
+    const original = 'https://spaces.ac.cn/usr/uploads/2024/01/906411783.svg';
+    const url = '/api/book/assets/images/1_2-34213.svg';
+    const linked = { ...source, text: `[![Sliding Window Mask](assets/00106.svg)](${original})`, imageAsset: { url_path: url } };
+    const host = document.createElement('div');
+    const engine = new ReaderPagination({ host, read: async i => i === 0 ? linked : null, render: renderPaginationSource });
+    const screen = await engine.prepare({ index: 0, offset: 0 }, layout);
+    const fragment = screen.pages[0].fragments[0];
+    expect(fragment.lid).toBe(source.lid);
+    expect(fragment.element.querySelector('a')?.getAttribute('href')).toBe(original);
+    expect(fragment.element.querySelector('img')?.getAttribute('src')).toBe(url);
+    expect(fragment.element.querySelector('img')?.alt).toBe('Sliding Window Mask');
+    engine.dispose();
+  });
   it('joins imported inline formula leaves without merging canonical source ranges', async () => {
     const sources = [
       { lid: '1.1', kind: 'paragraph', text: 'Let ' },

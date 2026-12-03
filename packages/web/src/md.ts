@@ -17,6 +17,37 @@ const md = new MarkdownIt({
 });
 md.use(katexPlugin, { throwOnError: false });
 
+// In Chinese prose an emphasized quote often touches the characters on both sides.
+// CommonMark then treats its asterisks as literal. Keep the reader's edition untouched.
+md.inline.ruler.before('emphasis', 'answer_quoted_emphasis', (state, silent) => {
+  const start = state.pos;
+  if (!state.env?.answer || !state.src.startsWith('**', start)) return false;
+  const match = /^\*\*(“[^“”*\n]+”|‘[^‘’*\n]+’)\*\*/u.exec(state.src.slice(start, state.posMax));
+  if (!match) return false;
+  const end = start + match[0].length;
+  if (!/\p{Script=Han}/u.test((state.src[start - 1] ?? '') + (state.src[end] ?? ''))) return false;
+  if (!silent) {
+    const max = state.posMax;
+    state.push('strong_open', 'strong', 1);
+    state.pos = start + 2;
+    state.posMax = end - 2;
+    state.md.inline.tokenize(state);
+    state.posMax = max;
+    state.push('strong_close', 'strong', -1);
+  }
+  state.pos = end;
+  return true;
+});
+
+const renderImage = md.renderer.rules.image!;
+md.renderer.rules.image = (tokens, index, options, env, renderer) => {
+  if (env?.bookImageUrl) {
+    tokens[index].attrSet("src", env.bookImageUrl);
+    tokens[index].attrJoin("class", "image-rendered");
+  }
+  return renderImage(tokens, index, options, env, renderer);
+};
+
 // Imported Markdown uses these two attribute-free tags for mathematical notation.
 // Parse them as inline tokens so code/escapes keep their usual literal behavior.
 md.inline.ruler.before('html_inline', 'inline_script', (state, silent) => {
@@ -155,14 +186,14 @@ function normalizeDisplayMath(src: string): string {
 }
 
 /** 把 agent 答案文本渲染成 HTML(供 v-html)。空串安全。 */
-export function renderMarkdown(src: string | null | undefined): string {
+export function renderMarkdown(src: string | null | undefined, options?: { answer?: boolean }): string {
   const extracted = extractInlineSuperscripts(normalizeDisplayMath(src ?? ""));
-  return restoreInlineSuperscripts(md.render(normalizeInlineMath(extracted.src)), extracted.superscripts);
+  return restoreInlineSuperscripts(md.render(normalizeInlineMath(extracted.src), options), extracted.superscripts);
 }
 /** 渲染行内 Markdown/LaTeX,不包外层 <p>;用于 reader 段落正文。 */
-export function renderInlineMarkdown(src: string | null | undefined): string {
+export function renderInlineMarkdown(src: string | null | undefined, bookImageUrl?: string | null): string {
   const extracted = extractInlineSuperscripts(src ?? "");
-  return restoreInlineSuperscripts(md.renderInline(normalizeInlineMath(extracted.src)), extracted.superscripts);
+  return restoreInlineSuperscripts(md.renderInline(normalizeInlineMath(extracted.src), { bookImageUrl }), extracted.superscripts);
 }
 
 function renderHtmlTableContent(node: Node): string {

@@ -45,7 +45,8 @@ export interface BoardSourceReadResponse {
   // Cursors identify the included edge leaf; before/after exclude that anchor.
   previous_lid: string | null;
   next_lid: string | null;
-  outline?: { lid: string; title: string; depth: number }[];
+  outline?: Pick<import('./reader-outline').OutlineItem, 'lid' | 'title' | 'depth' | 'span'>[];
+  raw_outline?: BoardSourceReadResponse['outline'];
 }
 export interface BoardUpdateRequest {
   note_refs?: import('./generated/NoteRef').NoteRef[];

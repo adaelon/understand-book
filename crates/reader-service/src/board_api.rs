@@ -1388,6 +1388,7 @@ pub fn route_mut(
 /// current position. Reading it deliberately has no Reader or store mutation.
 pub fn source_window(
     book: &Book,
+    directory: &Path,
     binding: &SourceBinding,
     publication: Option<&base_schema::PublishedBookRef>,
     input: &Value,
@@ -1395,11 +1396,12 @@ pub fn source_window(
     validate_source_publication(book, binding, publication)?;
     let range = binding.evidence_range.as_ref().ok_or_else(service_error::missing)?;
     book.resolve_source(range, "zh-CN", Some(&binding.evidence_text_digest))?;
-    text_source_window(book, &binding.source_ref_id, range, publication, input)
+    text_source_window(book, directory, &binding.source_ref_id, range, publication, input)
 }
 
 pub fn text_source_window(
     book: &Book,
+    directory: &Path,
     source_ref_id: &str,
     range: &EvidenceRange,
     publication: Option<&base_schema::PublishedBookRef>,
@@ -1440,7 +1442,7 @@ pub fn text_source_window(
             range.ranges.iter().filter(|selected| selected.lid == leaf.lid)
                 .map(|selected| json!(selected.range)).collect()
         };
-        Ok(json!({"lid":leaf.lid,"kind":leaf.kind,"text":book.text(&leaf.lid, None)?,"highlights":highlights}))
+        Ok(json!({"lid":leaf.lid,"kind":leaf.kind,"start":leaf.span.start,"text":book.text(&leaf.lid, None)?,"highlights":highlights}))
     }).collect::<Result<Vec<_>, ToolError>>()?;
     let mut result = json!({
         "source_ref_id":source_ref_id,"source_lid":source_leaf.lid,"focus_lid":leaves[focus].lid,
@@ -1450,21 +1452,9 @@ pub fn text_source_window(
     });
     if let Some(reference) = publication { result["published_book_ref"] = json!(reference); }
     if input["include_outline"].as_bool().unwrap_or(true) {
-        let mut headings: Vec<_> = book.base.lid_nodes.iter()
-            .filter(|node| matches!(node.kind, base_schema::NodeKind::Chapter | base_schema::NodeKind::Section))
-            .collect();
-        headings.sort_by(|a, b| a.path.cmp(&b.path));
-        let depth = headings.iter().map(|node| node.path.len()).min().unwrap_or(1);
-        let outline = headings.into_iter().map(|node| {
-            // The existing bounded text page preserves UTF-16 boundaries and
-            // avoids copying a whole chapter merely to obtain its heading.
-            let opening = book.text_page(&node.lid, None, None)?.text;
-            let title = opening.lines().find(|line| !line.trim().is_empty())
-                .map(|line| line.trim().trim_start_matches('#').trim()).filter(|line| !line.is_empty())
-                .unwrap_or(&node.lid);
-            Ok(json!({"lid":node.lid,"title":title,"depth":node.path.len().saturating_sub(depth)}))
-        }).collect::<Result<Vec<_>, ToolError>>()?;
-        result["outline"] = json!(outline);
+        let navigation = crate::reader_outline::navigation(directory, book, &book.manifest_tree());
+        result["outline"] = json!(navigation.entries);
+        if let Some(raw) = navigation.raw { result["raw_outline"] = json!(raw); }
     }
     Ok(result)
 }
@@ -1496,7 +1486,7 @@ fn read_source(
 pub fn workspace_source_window(
     workspace: &reader_workspace::ReaderWorkspace, binding: &SourceBinding, input: &Value,
 ) -> Result<Value, ToolError> {
-    let mut window = source_window(&workspace.book, binding, workspace.publication.as_ref().map(|p| &p.reference), input)?;
+    let mut window = source_window(&workspace.book, &workspace.book_dir, binding, workspace.publication.as_ref().map(|p| &p.reference), input)?;
     // Local assets use /book/asset_manifest; exact publication asset routes are
     // only exposed by the network host.
     if workspace.id == "local" { window.as_object_mut().unwrap().remove("published_book_ref"); }
@@ -1784,7 +1774,7 @@ mod tests {
     #[test]
     fn board_source_window_pages_continuously_and_preserves_utf16_citation_ranges() {
         let (book, binding) = source_window_book();
-        let initial = source_window(&book, &binding, None, &json!({})).unwrap();
+        let initial = source_window(&book, Path::new("."), &binding, None, &json!({})).unwrap();
         assert_eq!(initial["segments"].as_array().unwrap().len(), 20);
         assert_eq!(initial["focus_lid"], "2.10");
         assert_eq!(initial["source_lid"], "2.10");
@@ -1794,15 +1784,17 @@ mod tests {
         assert_eq!(quote["highlights"][0]["end"], quote["text"].as_str().unwrap().encode_utf16().count());
         let last = initial["segments"].as_array().unwrap().iter().find(|s| s["lid"] == "2.11").unwrap();
         assert_eq!(last["highlights"], json!([{"start":0,"end":2}]));
-        assert_eq!(initial["outline"], json!([
-            {"lid":"1","title":"第 1 章","depth":0}, {"lid":"2","title":"第 2 章","depth":0}, {"lid":"3","title":"第 3 章","depth":0},
-        ]));
+        let headings = initial["outline"].as_array().unwrap();
+        assert_eq!(headings.iter().map(|h| h["title"].as_str().unwrap()).collect::<Vec<_>>(), ["第 1 章", "第 2 章", "第 3 章"]);
+        assert_eq!(headings[1]["depth"], 0);
+        let offset = quote["start"].as_u64().unwrap();
+        assert!(headings[1]["span"]["start"].as_u64().unwrap() <= offset && offset < headings[1]["span"]["end"].as_u64().unwrap());
         let mut all = initial["segments"].as_array().unwrap().clone();
         for direction in ["before", "after"] {
             let cursor_key = if direction == "before" { "previous_lid" } else { "next_lid" };
             let mut cursor = initial[cursor_key].clone();
             while cursor.is_string() {
-                let page = source_window(&book, &binding, None, &json!({"anchor_lid":cursor,"direction":direction,"include_outline":false})).unwrap();
+                let page = source_window(&book, Path::new("."), &binding, None, &json!({"anchor_lid":cursor,"direction":direction,"include_outline":false})).unwrap();
                 assert!(page.get("outline").is_none());
                 let page_segments = page["segments"].as_array().unwrap();
                 assert!(page_segments.len() <= 20);
@@ -1813,7 +1805,7 @@ mod tests {
         let actual: Vec<_> = all.iter().map(|s| s["lid"].as_str().unwrap().to_owned()).collect();
         let expected: Vec<_> = (1..=3).flat_map(|chapter| (1..=20).map(move |paragraph| format!("{chapter}.{paragraph}"))).collect();
         assert_eq!(actual, expected, "no overlap or skipped leaf at either window edge");
-        let chapter = source_window(&book, &binding, None, &json!({"anchor_lid":"3"})).unwrap();
+        let chapter = source_window(&book, Path::new("."), &binding, None, &json!({"anchor_lid":"3"})).unwrap();
         assert_eq!(chapter["focus_lid"], "3.1");
     }
 
@@ -1823,7 +1815,7 @@ mod tests {
         let range = EvidenceRange { start_lid: "2".into(), end_lid: "2".into(), ranges: vec![] };
         binding.evidence_text_digest = book.resolve_source(&range, "zh-CN", None).unwrap().evidence_text_digest;
         binding.evidence_range = Some(range);
-        let window = source_window(&book, &binding, None, &json!({})).unwrap();
+        let window = source_window(&book, Path::new("."), &binding, None, &json!({})).unwrap();
         assert_eq!(window["source_lid"], "2.1");
         assert_eq!(window["focus_lid"], "2.1");
         for segment in window["segments"].as_array().unwrap() {
@@ -1831,9 +1823,9 @@ mod tests {
             assert_eq!(!segment["highlights"].as_array().unwrap().is_empty(), cited);
         }
         binding.evidence_text_digest = "stale".into();
-        assert_eq!(source_window(&book, &binding, None, &json!({})).unwrap_err().error_code, "SOURCE_STALE");
+        assert_eq!(source_window(&book, Path::new("."), &binding, None, &json!({})).unwrap_err().error_code, "SOURCE_STALE");
         binding.publication_id = Some("unavailable-publication".into());
-        assert!(source_window(&book, &binding, None, &json!({})).is_err());
+        assert!(source_window(&book, Path::new("."), &binding, None, &json!({})).is_err());
     }
 
     #[test]
