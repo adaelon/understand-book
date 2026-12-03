@@ -23,6 +23,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const DEFAULT_VISITOR_SESSION_TIMEOUT_MS: u128 = 30 * 60 * 1000;
+pub const BOOK_TEACH_BACK_EVIDENCE_MCP_ALIAS: &str = "book_teach_back_evidence";
+pub const LIBRARY_LIST_BOOKS_MCP_ALIAS: &str = "library_list_books";
 
 const ARTIFACT_MCP_TOOLS: [(ArtifactToolId, &str, &str); 3] = [
     (
@@ -97,6 +99,7 @@ pub fn tool_names() -> Vec<&'static str> {
         .iter()
         .filter_map(|contract| contract.aliases.mcp)
         .collect::<Vec<_>>();
+    names.push(BOOK_TEACH_BACK_EVIDENCE_MCP_ALIAS);
     names.extend(ARTIFACT_MCP_TOOLS.iter().map(|(_, name, _)| *name));
     names
 }
@@ -201,6 +204,69 @@ pub fn parse_now_ms(now: &str) -> u128 {
     now.trim().parse::<u128>().unwrap_or(0)
 }
 
+pub fn teach_back_evidence_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["anchor_lids"],
+        "properties": {
+            "anchor_lids": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": { "type": "string", "minLength": 1 },
+                "description": "Verified LIDs to harvest local passages, Pass 1 claims/edges, and discourse links around."
+            },
+            "student_terms": {
+                "type": "array",
+                "maxItems": 16,
+                "items": { "type": "string", "minLength": 1 },
+                "description": "Optional learner terms used to surface matching pages inside long anchor sections."
+            },
+            "read_more_lids": {
+                "type": "array",
+                "maxItems": 8,
+                "items": { "type": "string", "minLength": 1 },
+                "description": "Optional nearby_lids from a previous call to extend with one supplementary canonical page."
+            }
+        }
+    })
+}
+
+pub fn teach_back_evidence_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": [
+            "source_id",
+            "source_revision",
+            "anchor_lids",
+            "passages",
+            "nearby_lids",
+            "readable_more_lids",
+            "anchor_headings",
+            "edges",
+            "claims",
+            "discourse",
+            "structure",
+            "topic_terms"
+        ],
+        "properties": {
+            "source_id": { "type": "string" },
+            "source_revision": { "type": "string" },
+            "anchor_lids": { "type": "array", "items": { "type": "string" } },
+            "passages": { "type": "array", "items": { "type": "object" } },
+            "nearby_lids": { "type": "array", "items": { "type": "string" } },
+            "readable_more_lids": { "type": "array", "items": { "type": "string" } },
+            "anchor_headings": { "type": "object", "additionalProperties": { "type": "string" } },
+            "edges": { "type": "array", "items": { "type": "object" } },
+            "claims": { "type": "array", "items": { "type": "object" } },
+            "discourse": { "type": "array", "items": { "type": "object" } },
+            "structure": { "type": "array", "items": { "type": "object" } },
+            "topic_terms": { "type": "array", "items": { "type": "string" } }
+        }
+    })
+}
+
 pub fn tools_list_result() -> Value {
     let mut tools: Vec<_> = contracts()
         .iter()
@@ -216,6 +282,13 @@ pub fn tools_list_result() -> Value {
             })
         })
         .collect();
+    tools.push(json!({
+        "name": BOOK_TEACH_BACK_EVIDENCE_MCP_ALIAS,
+        "description": "Harvest deterministic local teach-back evidence around verified anchor LIDs: canonical source passages, Pass 1 local claims and graph edges, incoming/outgoing discourse relations, and nearby LIDs eligible for supplementary reading.",
+        "inputSchema": teach_back_evidence_input_schema(),
+        "outputSchema": teach_back_evidence_output_schema(),
+        "annotations": crate::mcp_output_schema::free_read_annotations(),
+    }));
     tools.extend(ARTIFACT_MCP_TOOLS.iter().map(|(id, name, description)| {
         json!({
             "name": name,
@@ -226,9 +299,133 @@ pub fn tools_list_result() -> Value {
     json!({ "tools": tools })
 }
 
+pub fn execute_book_teach_back_evidence(book: &Book, arguments: Value) -> Reply {
+    let Some(obj) = arguments.as_object() else {
+        return validation(
+            "BOOK_TOOL_INPUT_INVALID",
+            "book_teach_back_evidence arguments must be a JSON object",
+        );
+    };
+    for key in obj.keys() {
+        if !matches!(key.as_str(), "anchor_lids" | "student_terms" | "read_more_lids") {
+            return validation(
+                "BOOK_TOOL_INPUT_INVALID",
+                &format!("unknown property `{key}` for book_teach_back_evidence"),
+            );
+        }
+    }
+    let parse_str_array = |field: &str, min_len: usize, max_len: usize| -> Result<Vec<String>, Reply> {
+        let Some(raw) = obj.get(field) else {
+            if min_len > 0 {
+                return Err(validation(
+                    "BOOK_TOOL_INPUT_INVALID",
+                    &format!("missing required property `{field}`"),
+                ));
+            }
+            return Ok(Vec::new());
+        };
+        let Some(items) = raw.as_array() else {
+            return Err(validation(
+                "BOOK_TOOL_INPUT_INVALID",
+                &format!("`{field}` must be an array of non-empty strings"),
+            ));
+        };
+        if items.len() < min_len || items.len() > max_len {
+            return Err(validation(
+                "BOOK_TOOL_INPUT_INVALID",
+                &format!("`{field}` length must be between {min_len} and {max_len}"),
+            ));
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(text) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(validation(
+                    "BOOK_TOOL_INPUT_INVALID",
+                    &format!("`{field}` items must be non-empty strings"),
+                ));
+            };
+            if !out.iter().any(|existing| existing == text) {
+                out.push(text.to_string());
+            }
+        }
+        Ok(out)
+    };
+
+    let anchor_lids = match parse_str_array("anchor_lids", 1, 8) {
+        Ok(v) => v,
+        Err(reply) => return reply,
+    };
+    let student_terms = match parse_str_array("student_terms", 0, 16) {
+        Ok(v) => v,
+        Err(reply) => return reply,
+    };
+    let read_more_lids = match parse_str_array("read_more_lids", 0, 8) {
+        Ok(v) => v,
+        Err(reply) => return reply,
+    };
+    let term_refs: Vec<&str> = student_terms.iter().map(String::as_str).collect();
+    let mut evidence = match book.teach_back_evidence_for(&anchor_lids, &term_refs) {
+        Ok(ev) => ev,
+        Err(error) => return err_reply(&error),
+    };
+    for lid in &read_more_lids {
+        if !evidence.nearby_lids.iter().any(|n| n == lid) {
+            return err_reply(&ToolError {
+                error_code: "INVALID_SOURCE_RANGE".into(),
+                category: "validation".into(),
+                message: format!("teach-back LID `{lid}` is outside the anchor neighborhood"),
+            });
+        }
+        if evidence.can_read_more(lid) {
+            if let Err(error) = book.teach_back_read_more(&mut evidence, lid) {
+                return err_reply(&error);
+            }
+        }
+    }
+    let readable_more_lids: Vec<String> = evidence
+        .nearby_lids
+        .iter()
+        .filter(|lid| evidence.can_read_more(lid))
+        .cloned()
+        .collect();
+    let mut anchor_headings: BTreeMap<String, String> = BTreeMap::new();
+    for st in &evidence.structure {
+        for ks in &st.key_stops {
+            if !ks.lid.is_empty() {
+                if let Some(title) = ks.title.as_deref().filter(|t| !t.is_empty()) {
+                    anchor_headings
+                        .entry(ks.lid.clone())
+                        .or_insert_with(|| title.to_string());
+                }
+            }
+        }
+    }
+    for cl in &evidence.claims {
+        if !cl.lid.is_empty() && !cl.name.is_empty() {
+            anchor_headings
+                .entry(cl.lid.clone())
+                .or_insert_with(|| cl.name.clone());
+        }
+    }
+    let topic_terms = book
+        .teach_back_topic_terms(None, &evidence.anchor_lids)
+        .unwrap_or_default();
+    let mut value = serde_json::to_value(&evidence).unwrap_or_else(|_| json!({}));
+    if let Some(map) = value.as_object_mut() {
+        map.insert("readable_more_lids".into(), json!(readable_more_lids));
+        map.insert("anchor_headings".into(), json!(anchor_headings));
+        map.insert("topic_terms".into(), json!(topic_terms));
+    }
+    ok_json(&value)
+}
+
 pub fn dispatch_mcp_tool(state: &mut AppState, name: &str, arguments: Value, now: &str) -> Reply {
     let now_ms = parse_now_ms(now);
     state.visitor_sessions.gc_expired(now_ms);
+
+    if name == BOOK_TEACH_BACK_EVIDENCE_MCP_ALIAS {
+        return execute_book_teach_back_evidence(&state.workspace.book, arguments);
+    }
 
     if let Some(id) = artifact_tool_from_mcp_alias(name) {
         return dispatch_artifact_tool(state, id, arguments);
@@ -663,7 +860,7 @@ pub fn handle_jsonrpc_message(state: &mut AppState, line: &str, now: &str) -> Op
         }
     };
 
-    if method == "notifications/initialized" {
+    if id.is_none() || method.starts_with("notifications/") {
         return None;
     }
     let response_id = id.unwrap_or(Value::Null);
@@ -683,6 +880,7 @@ pub fn handle_jsonrpc_message(state: &mut AppState, line: &str, now: &str) -> Op
                 }
             }),
         )),
+        "ping" => Some(jsonrpc_success(response_id, json!({}))),
         "tools/list" => Some(jsonrpc_success(response_id, tools_list_result())),
         "tools/call" => Some(handle_tools_call(
             state,
@@ -751,6 +949,553 @@ fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>, data: Value) 
             "data": data
         }
     })
+}
+
+#[derive(Debug, Clone)]
+struct LibraryCatalogRecord {
+    selector: String,
+    book_id: String,
+    dir_name: String,
+    title: String,
+    dir: PathBuf,
+}
+
+pub struct LibraryMcpState {
+    root: PathBuf,
+    records: Vec<LibraryCatalogRecord>,
+    loaded_books: BTreeMap<
+        String,
+        (
+            PathBuf,
+            Option<std::time::SystemTime>,
+            Option<std::time::SystemTime>,
+            std::sync::Arc<Book>,
+        ),
+    >,
+}
+
+impl LibraryMcpState {
+    pub fn new(root: PathBuf) -> Result<Self, String> {
+        if !root.is_dir() {
+            return Err(format!(
+                "library directory does not exist or is not a directory ({})",
+                root.display()
+            ));
+        }
+        let mut state = Self {
+            root,
+            records: Vec::new(),
+            loaded_books: BTreeMap::new(),
+        };
+        state.refresh_catalog();
+        Ok(state)
+    }
+
+    pub fn refresh_catalog(&mut self) {
+        let entries = crate::list_mixed_book_library(&self.root);
+        let mut id_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let ready: Vec<_> = entries
+            .into_iter()
+            .filter(|e| e.route == "reader" && std::path::Path::new(&e.dir).join("source.txt").is_file())
+            .collect();
+        for entry in &ready {
+            *id_counts.entry(entry.book_id.clone()).or_insert(0) += 1;
+        }
+        self.records = ready
+            .into_iter()
+            .map(|entry| {
+                let selector = if id_counts.get(&entry.book_id).copied().unwrap_or(0) > 1 {
+                    entry.name.clone()
+                } else {
+                    entry.book_id.clone()
+                };
+                let title = entry.title.unwrap_or_else(|| entry.name.clone());
+                LibraryCatalogRecord {
+                    selector,
+                    book_id: entry.book_id,
+                    dir_name: entry.name,
+                    title,
+                    dir: PathBuf::from(entry.dir),
+                }
+            })
+            .collect();
+    }
+
+    fn resolve_book(&mut self, selector: &str) -> Result<(String, std::sync::Arc<Book>), ToolError> {
+        let trimmed = selector.trim();
+        if trimmed.is_empty() {
+            return Err(ToolError {
+                error_code: "BOOK_TOOL_INPUT_INVALID".into(),
+                category: "validation".into(),
+                message: "`book_id` must be a non-empty string".into(),
+            });
+        }
+        if !self
+            .records
+            .iter()
+            .any(|r| r.selector == trimmed || r.book_id == trimmed || r.dir_name == trimmed)
+        {
+            self.refresh_catalog();
+        }
+        let Some(record) = self
+            .records
+            .iter()
+            .find(|r| r.selector == trimmed)
+            .or_else(|| self.records.iter().find(|r| r.dir_name == trimmed))
+            .or_else(|| self.records.iter().find(|r| r.book_id == trimmed))
+            .cloned()
+        else {
+            return Err(ToolError {
+                error_code: "BOOK_NOT_FOUND".into(),
+                category: "not_found".into(),
+                message: format!("book `{trimmed}` not found in library"),
+            });
+        };
+        let base_mtime = record
+            .dir
+            .join("base.json")
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok();
+        let src_mtime = record
+            .dir
+            .join("source.txt")
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok();
+        if let Some((cached_dir, cached_bm, cached_sm, book)) =
+            self.loaded_books.get(&record.selector)
+        {
+            if *cached_dir == record.dir && *cached_bm == base_mtime && *cached_sm == src_mtime {
+                return Ok((record.selector, book.clone()));
+            }
+        }
+        let dir_str = record.dir.to_str().ok_or_else(|| ToolError {
+            error_code: "BOOK_UNAVAILABLE".into(),
+            category: "unavailable".into(),
+            message: "book directory path is not valid UTF-8".into(),
+        })?;
+        let loaded = std::sync::Arc::new(Book::load(dir_str).map_err(|msg| ToolError {
+            error_code: "BOOK_UNAVAILABLE".into(),
+            category: "unavailable".into(),
+            message: msg,
+        })?);
+        self.loaded_books.insert(
+            record.selector.clone(),
+            (record.dir.clone(), base_mtime, src_mtime, loaded.clone()),
+        );
+        Ok((record.selector, loaded))
+    }
+}
+
+const LIBRARY_BOOK_TOOLS: &[BookToolId] = &[
+    BookToolId::Manifest,
+    BookToolId::Text,
+    BookToolId::SearchText,
+    BookToolId::Search,
+    BookToolId::Context,
+    BookToolId::Concept,
+    BookToolId::Structure,
+    BookToolId::GuidePath,
+    BookToolId::PaperMetadata,
+    BookToolId::PaperLexicon,
+    BookToolId::PaperReadingGuide,
+];
+
+fn inject_book_id_schema(mut schema: Value) -> Value {
+    if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        props.insert(
+            "book_id".into(),
+            json!({
+                "type": "string",
+                "minLength": 1,
+                "description": "Target book_id returned by library_list_books."
+            }),
+        );
+    }
+    let req = schema
+        .as_object_mut()
+        .unwrap()
+        .entry("required")
+        .or_insert_with(|| json!([]));
+    if let Some(arr) = req.as_array_mut() {
+        if !arr.iter().any(|v| v.as_str() == Some("book_id")) {
+            arr.insert(0, json!("book_id"));
+        }
+    }
+    schema
+}
+
+pub fn library_tools_list_result() -> Value {
+    let mut tools = vec![json!({
+        "name": LIBRARY_LIST_BOOKS_MCP_ALIAS,
+        "description": "List all prepared books in the library shelf along with their whole-book structure (throughlines, spine with depends_on, and key_stops) for cross-book domain routing.",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "include_structure": {
+                    "type": "boolean",
+                    "description": "Include whole-book throughlines, spine, and key_stops summary (default true)."
+                }
+            }
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "library_root": { "type": "string" },
+                "book_count": { "type": "integer" },
+                "books": { "type": "array", "items": { "type": "object" } }
+            },
+            "required": ["library_root", "book_count", "books"]
+        },
+        "annotations": crate::mcp_output_schema::free_read_annotations(),
+    })];
+    for id in LIBRARY_BOOK_TOOLS {
+        let contract = contract_for(*id);
+        let Some(name) = contract.aliases.mcp else { continue };
+        tools.push(json!({
+            "name": name,
+            "description": contract.mcp_description(),
+            "inputSchema": inject_book_id_schema(input_schema(*id)),
+            "outputSchema": crate::mcp_output_schema::local(*id),
+            "annotations": crate::mcp_output_schema::free_read_annotations(),
+        }));
+    }
+    tools.push(json!({
+        "name": BOOK_TEACH_BACK_EVIDENCE_MCP_ALIAS,
+        "description": "Harvest deterministic local teach-back evidence around verified anchor LIDs in a selected library book.",
+        "inputSchema": inject_book_id_schema(teach_back_evidence_input_schema()),
+        "outputSchema": teach_back_evidence_output_schema(),
+        "annotations": crate::mcp_output_schema::free_read_annotations(),
+    }));
+    json!({ "tools": tools })
+}
+
+fn read_lightweight_structure_summary(book_dir: &std::path::Path) -> Value {
+    let struct_path = book_dir.join("book_structure.json");
+    let Ok(bytes) = std::fs::read(&struct_path) else {
+        let paper_meta = book_dir.join("paper_metadata.json");
+        if let Ok(pbytes) = std::fs::read(&paper_meta) {
+            if let Ok(pval) = serde_json::from_slice::<Value>(&pbytes) {
+                return json!({
+                    "available": false,
+                    "paper_summary": pval.get("abstract").or_else(|| pval.get("summary")).cloned().unwrap_or(Value::Null),
+                    "throughlines": [],
+                    "spine": [],
+                    "key_stops": []
+                });
+            }
+        }
+        return json!({
+            "available": false,
+            "throughlines": [],
+            "spine": [],
+            "key_stops": []
+        });
+    };
+    let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
+        return json!({
+            "available": false,
+            "throughlines": [],
+            "spine": [],
+            "key_stops": []
+        });
+    };
+    let text_field = |v: &Value| -> String {
+        v.as_str()
+            .map(str::to_string)
+            .or_else(|| v.get("text").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default()
+    };
+    let throughlines: Vec<Value> = raw["throughlines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(10)
+        .map(|t| {
+            json!({
+                "id": t["id"].as_str().unwrap_or_default(),
+                "name": t["name"].as_str().unwrap_or_default(),
+                "summary": text_field(&t["summary"]),
+                "lids": t["lids"].as_array().cloned().unwrap_or_default(),
+            })
+        })
+        .collect();
+    let spine: Vec<Value> = raw["spine"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(128)
+        .map(|s| {
+            json!({
+                "lid": s["lid"].as_str().unwrap_or_default(),
+                "role": s["role"].as_str().unwrap_or_default(),
+                "summary": text_field(&s["summary"]),
+                "depends_on": s["depends_on"].as_array().cloned().unwrap_or_default(),
+            })
+        })
+        .collect();
+    let key_stops: Vec<Value> = raw["key_stops"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(48)
+        .map(|k| {
+            json!({
+                "id": k["id"].as_str().unwrap_or_default(),
+                "lid": k["lid"].as_str().unwrap_or_default(),
+                "type": k["type"].as_str().unwrap_or_default(),
+                "title": k["title"].as_str().unwrap_or_default(),
+                "reason": text_field(&k["reason"]),
+            })
+        })
+        .collect();
+    json!({
+        "available": true,
+        "throughlines": throughlines,
+        "spine": spine,
+        "key_stops": key_stops,
+    })
+}
+
+fn inject_book_id_into_candidate_calls(id: BookToolId, mut result: Value, book_id: &str) -> Reply {
+    project_candidate_read_calls(id, &mut result, None);
+    let collection = match id {
+        BookToolId::Text => Some("math_context"),
+        BookToolId::SearchText => Some("occurrences"),
+        BookToolId::Search => Some("hits"),
+        BookToolId::Concept => Some("candidates"),
+        BookToolId::Context => Some("items"),
+        _ => None,
+    };
+    if let Some(col) = collection {
+        if let Some(items) = result.get_mut(col).and_then(Value::as_array_mut) {
+            for item in items {
+                if let Some(calls) = item["next_calls"].as_array_mut() {
+                    for call in calls {
+                        call["arguments"]["book_id"] = json!(book_id);
+                    }
+                }
+            }
+        }
+    }
+    ok_json(&result)
+}
+
+pub fn dispatch_library_mcp_tool(
+    state: &mut LibraryMcpState,
+    name: &str,
+    mut arguments: Value,
+) -> Reply {
+    if name == LIBRARY_LIST_BOOKS_MCP_ALIAS {
+        let Some(obj) = arguments.as_object() else {
+            return validation(
+                "BOOK_TOOL_INPUT_INVALID",
+                "library_list_books arguments must be a JSON object",
+            );
+        };
+        for key in obj.keys() {
+            if key != "include_structure" {
+                return validation(
+                    "BOOK_TOOL_INPUT_INVALID",
+                    &format!("unknown property `{key}` for library_list_books"),
+                );
+            }
+        }
+        let include_structure = match obj.get("include_structure") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return validation(
+                    "BOOK_TOOL_INPUT_INVALID",
+                    "`include_structure` must be a boolean",
+                )
+            }
+        };
+        state.refresh_catalog();
+        let books: Vec<Value> = state
+            .records
+            .iter()
+            .map(|r| {
+                let mut item = json!({
+                    "book_id": r.selector,
+                    "canonical_book_id": r.book_id,
+                    "dir_name": r.dir_name,
+                    "title": r.title,
+                });
+                if include_structure {
+                    item["structure"] = read_lightweight_structure_summary(&r.dir);
+                }
+                item
+            })
+            .collect();
+        return ok_json(&json!({
+            "library_root": state.root.to_string_lossy(),
+            "book_count": books.len(),
+            "books": books,
+        }));
+    }
+
+    let Some(obj) = arguments.as_object_mut() else {
+        return validation("BOOK_TOOL_INPUT_INVALID", "tool arguments must be an object");
+    };
+    let Some(selector) = obj.remove("book_id").and_then(|v| v.as_str().map(str::to_string)) else {
+        return validation(
+            "BOOK_TOOL_INPUT_INVALID",
+            "missing required string property `book_id`",
+        );
+    };
+    let (resolved_selector, book) = match state.resolve_book(&selector) {
+        Ok(found) => found,
+        Err(error) => return err_reply(&error),
+    };
+
+    if name == BOOK_TEACH_BACK_EVIDENCE_MCP_ALIAS {
+        return execute_book_teach_back_evidence(&book, arguments);
+    }
+
+    let Some(id) = from_mcp_alias(name).filter(|id| LIBRARY_BOOK_TOOLS.contains(id)) else {
+        return mcp_tool_not_found(name);
+    };
+    let input = match validate_input(id, arguments) {
+        Ok(input) => input,
+        Err(error) => return validation(error.code, &error.message),
+    };
+    match (id, input) {
+        (BookToolId::Manifest, BookToolInput::Empty(_)) => ok_json(&book.manifest()),
+        (BookToolId::Text, BookToolInput::Text(input)) => match book.read_text(&input) {
+            Ok(result) => inject_book_id_into_candidate_calls(id, result, &resolved_selector),
+            Err(e) => err_reply(&e),
+        },
+        (BookToolId::Search, BookToolInput::Search(input)) => {
+            match book.search_for_reading(&input) {
+                Ok(result) => inject_book_id_into_candidate_calls(id, json!(result), &resolved_selector),
+                Err(e) => err_reply(&e),
+            }
+        }
+        (BookToolId::SearchText, BookToolInput::SearchText(input)) => {
+            match book.search_text(&input) {
+                Ok(result) => inject_book_id_into_candidate_calls(id, json!(result), &resolved_selector),
+                Err(e) => err_reply(&e),
+            }
+        }
+        (BookToolId::Context, BookToolInput::Context(input)) => {
+            let granularity = input.granularity.map(|v| v.as_str());
+            match book.context(&input.lid, granularity, input.k) {
+                Ok(ctx) => inject_book_id_into_candidate_calls(id, json!(ctx), &resolved_selector),
+                Err(e) => err_reply(&e),
+            }
+        }
+        (BookToolId::Concept, BookToolInput::Concept(input)) => {
+            match book.concept_for_reading(&input) {
+                Ok(concept) => inject_book_id_into_candidate_calls(id, json!(concept), &resolved_selector),
+                Err(e) => err_reply(&e),
+            }
+        }
+        (BookToolId::Structure, BookToolInput::At(input)) => match book.structure(input.at.as_deref()) {
+            Ok(proj) => ok_json(&proj),
+            Err(e) => err_reply(&e),
+        },
+        (BookToolId::GuidePath, BookToolInput::At(input)) => match book.guide_path(input.at.as_deref()) {
+            Ok(path) => ok_json(&path),
+            Err(e) => err_reply(&e),
+        },
+        (BookToolId::PaperMetadata, BookToolInput::Empty(_)) => ok_json(&book.paper_metadata_projection()),
+        (BookToolId::PaperLexicon, BookToolInput::Empty(_)) => ok_json(&book.paper_lexicon_projection()),
+        (BookToolId::PaperReadingGuide, BookToolInput::PaperReadingGuide(input)) => {
+            match book.paper_reading_guide(Some(input.mode.as_str()), Some(input.stage.as_str())) {
+                Ok(guide) => ok_json(&guide),
+                Err(e) => err_reply(&e),
+            }
+        }
+        _ => validation(
+            "BOOK_TOOL_CONTRACT_INVALID",
+            "MCP Book tool resolved to an incompatible input contract",
+        ),
+    }
+}
+
+pub fn handle_library_jsonrpc_message(state: &mut LibraryMcpState, line: &str) -> Option<Value> {
+    let msg: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return Some(jsonrpc_error(
+                Value::Null,
+                -32700,
+                format!("Parse error: {e}"),
+                Value::Null,
+            ));
+        }
+    };
+    let id = msg.get("id").cloned();
+    let Some(method) = msg.get("method").and_then(|v| v.as_str()) else {
+        return Some(jsonrpc_error(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "Invalid Request",
+            Value::Null,
+        ));
+    };
+    if id.is_none() || method.starts_with("notifications/") {
+        return None;
+    }
+    let response_id = id.unwrap_or(Value::Null);
+    match method {
+        "initialize" => Some(jsonrpc_success(
+            response_id,
+            json!({
+                "protocolVersion": msg
+                    .get("params")
+                    .and_then(|p| p.get("protocolVersion"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("2025-11-25"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {
+                    "name": "understand-book-library",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }),
+        )),
+        "ping" => Some(jsonrpc_success(response_id, json!({}))),
+        "tools/list" => Some(jsonrpc_success(response_id, library_tools_list_result())),
+        "tools/call" => {
+            let Some(params) = msg.get("params").and_then(|p| p.as_object()) else {
+                return Some(jsonrpc_error(
+                    response_id,
+                    -32602,
+                    "tools/call params must be an object",
+                    Value::Null,
+                ));
+            };
+            let Some(name) = params.get("name").and_then(|v| v.as_str()) else {
+                return Some(jsonrpc_error(
+                    response_id,
+                    -32602,
+                    "tools/call params.name must be a string",
+                    Value::Null,
+                ));
+            };
+            let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let reply = dispatch_library_mcp_tool(state, name, arguments);
+            let body: Value =
+                serde_json::from_str(&reply.body).unwrap_or_else(|_| json!({ "text": reply.body }));
+            Some(jsonrpc_success(
+                response_id,
+                json!({
+                    "content": [{"type": "text", "text": reply.body}],
+                    "structuredContent": body,
+                    "isError": reply.status != 200
+                }),
+            ))
+        }
+        _ => Some(jsonrpc_error(
+            response_id,
+            -32601,
+            format!("Method not found: {method}"),
+            Value::Null,
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -1090,6 +1835,7 @@ mod tests {
                 "book_query",
                 "book_synthesize",
                 "book_guide",
+                "book_teach_back_evidence",
                 "artifact_list",
                 "artifact_search",
                 "artifact_read",
@@ -1596,5 +2342,184 @@ mod tests {
         );
         assert_eq!(r.status, 502);
         assert_eq!(s.visitor_sessions.len(), 0);
+    }
+
+    #[test]
+    fn mcp_teach_back_evidence_returns_passages_edges_and_read_more() {
+        let mut s = state(None);
+        let r = dispatch_mcp_tool(
+            &mut s,
+            "book_teach_back_evidence",
+            json!({
+                "anchor_lids": ["1.1"],
+                "student_terms": ["alpha"]
+            }),
+            "1000",
+        );
+        assert_eq!(r.status, 200, "{}", r.body);
+        let body: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(body["source_id"], "mcp-book");
+        assert_eq!(body["anchor_lids"], json!(["1.1"]));
+        assert!(!body["passages"].as_array().unwrap().is_empty());
+        assert!(body["nearby_lids"].as_array().is_some());
+        assert!(body["readable_more_lids"].is_array());
+        assert!(body["anchor_headings"].is_object());
+        assert!(body["topic_terms"].is_array());
+
+        // Passing [already_read_lid, unread_nearby_lid] in `read_more_lids` appends unread `1.3` cleanly
+        let idem = dispatch_mcp_tool(
+            &mut s,
+            "book_teach_back_evidence",
+            json!({
+                "anchor_lids": ["1.1"],
+                "read_more_lids": ["1.1", "1.3"]
+            }),
+            "1001",
+        );
+        assert_eq!(idem.status, 200, "{}", idem.body);
+        let idem_body: Value = serde_json::from_str(&idem.body).unwrap();
+        let read_lids: Vec<&str> = idem_body["passages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["lid"].as_str())
+            .collect();
+        assert!(read_lids.contains(&"1.1") && read_lids.contains(&"1.3"), "{read_lids:?}");
+
+        let outside = dispatch_mcp_tool(
+            &mut s,
+            "book_teach_back_evidence",
+            json!({
+                "anchor_lids": ["1.1"],
+                "read_more_lids": ["99.9"]
+            }),
+            "1002",
+        );
+        assert_eq!(outside.status, 400);
+
+        let bad = dispatch_mcp_tool(
+            &mut s,
+            "book_teach_back_evidence",
+            json!({ "anchor_lids": [], "extra": 1 }),
+            "1001",
+        );
+        assert_eq!(bad.status, 400);
+    }
+
+    #[test]
+    fn library_mcp_lists_structures_and_routes_multi_book_calls() {
+        let root = std::env::temp_dir().join(format!(
+            "ub-lib-mcp-test-{}-{}",
+            std::process::id(),
+            1000
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        for (dir_name, book_id, text, stop_title) in [
+            ("book-eval", "book-eval", "Rubric alignment requires objective checks.", "Rubric二元化"),
+            ("book-rust", "book-rust", "Cargo builds Rust crates deterministically.", "Cargo构建模型"),
+        ] {
+            let bdir = root.join(dir_name);
+            std::fs::create_dir_all(&bdir).unwrap();
+            let u16_len = text.encode_utf16().count();
+            std::fs::write(bdir.join("source.txt"), text).unwrap();
+            std::fs::write(
+                bdir.join("base.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "book_id": book_id,
+                    "lid_nodes": [{
+                        "lid": "1",
+                        "path": [1],
+                        "kind": "chapter",
+                        "span": { "start": 0, "end": u16_len },
+                        "children": ["1.1"]
+                    }, {
+                        "lid": "1.1",
+                        "path": [1, 1],
+                        "kind": "paragraph",
+                        "span": { "start": 0, "end": u16_len },
+                        "children": []
+                    }],
+                    "graph_nodes": [{
+                        "id": "claim:1",
+                        "name": stop_title,
+                        "type": "claim",
+                        "source_lid": "1.1",
+                        "occurrences": ["1.1"]
+                    }],
+                    "graph_edges": []
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            std::fs::write(
+                bdir.join("book_structure.json"),
+                serde_json::to_vec_pretty(&json!({
+                    "header": {
+                        "book_id": book_id,
+                        "book_version": "v1",
+                        "profile_id": "technical_learning",
+                        "profile_version": "technical_learning_v0",
+                        "core_schema_version": "core_v0",
+                        "generated_at": "1970-01-01T00:00:00.000Z"
+                    },
+                    "throughlines": [{
+                        "id": "t1",
+                        "name": stop_title,
+                        "summary": { "text": text, "evidence_lids": ["1.1"] },
+                        "lids": ["1"],
+                        "key_stop_ids": ["ks1"]
+                    }],
+                    "spine": [{
+                        "lid": "1",
+                        "role": "foundation",
+                        "summary": { "text": text, "evidence_lids": ["1.1"] },
+                        "key_stop_ids": ["ks1"],
+                        "depends_on": []
+                    }],
+                    "key_stops": [{
+                        "id": "ks1",
+                        "lid": "1.1",
+                        "type": "claim",
+                        "title": stop_title,
+                        "reason": { "text": text, "evidence_lids": ["1.1"] }
+                    }]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+
+        let mut lib = LibraryMcpState::new(root.clone()).unwrap();
+        let listed = handle_library_jsonrpc_message(
+            &mut lib,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"library_list_books","arguments":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(listed["result"]["isError"], false);
+        assert_eq!(listed["result"]["structuredContent"]["book_count"], 2);
+        assert_eq!(
+            listed["result"]["structuredContent"]["books"][0]["structure"]["available"],
+            true
+        );
+
+        let ev = handle_library_jsonrpc_message(
+            &mut lib,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"book_teach_back_evidence","arguments":{"book_id":"book-eval","anchor_lids":["1.1"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(ev["result"]["isError"], false, "{ev}");
+        assert_eq!(ev["result"]["structuredContent"]["source_id"], "book-eval");
+        assert_eq!(
+            ev["result"]["structuredContent"]["claims"][0]["name"],
+            "Rubric二元化"
+        );
+        assert!(ev["result"]["structuredContent"]["passages"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Rubric alignment"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

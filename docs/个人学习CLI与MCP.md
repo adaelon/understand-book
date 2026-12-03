@@ -4,11 +4,14 @@
 
 源码环境可运行 `cargo build --locked -p reader-service --bin understand-book --bin book_mcp`。从源码独立运行 `serve` 并导入 PDF 时，先在同一源码目录执行 `pnpm install --frozen-lockfile` 安装格式工具的依赖。桌面安装版随包提供 Node 和格式工具。
 
+书内提问直接使用 Reader 的模型设置。外部客户端需要检索一本书或接续个人学习记录时，从下面的入口连接。
+
 ## 选择读书入口
 
 | 使用目的 | 客户端启动的 stdio 命令 | 可见内容 |
 | --- | --- | --- |
-| 让外部 Agent 查一本已准备的书 | `book_mcp "<书籍工作区绝对路径>"` | 该书的检索、原文、元数据和访客向导 |
+| 让外部 Agent 查一本已准备的书 | `book_mcp "<书籍工作区绝对路径>"` | 该书的检索、原文、局部论证取证（`book_teach_back_evidence`）、元数据和访客向导 |
+| 让外部 Agent 路由并查整座预构建书架 | `book_mcp --library "<书架目录绝对路径>"` | 全书架结构目录（`library_list_books`）及按 `book_id` 调用的检索、结构、原文与局部论证取证 |
 | 接续自己的任务、查笔记、留下问题 | `understand-book mcp` | 个人连接中授权的材料和操作，以该次 `tools/list` 返回为准 |
 
 ## 启用个人连接

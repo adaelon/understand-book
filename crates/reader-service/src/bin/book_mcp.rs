@@ -4,19 +4,94 @@ use reader::{Reader, DEFAULT_RADIUS};
 use runtime::orchestrator::new_session;
 use runtime::{ModelAdapter, ProviderRegistry};
 use reader_service::mcp::{
-    handle_jsonrpc_message, ArtifactSnapshotReadPort, BookMcpArtifactReadPort, VisitorSessions,
+    handle_jsonrpc_message, handle_library_jsonrpc_message, ArtifactSnapshotReadPort,
+    BookMcpArtifactReadPort, LibraryMcpState, VisitorSessions,
 };
 use reader_service::{load_session, AppState, UnconfiguredAdapter};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn parse_library_arg(
+    args: &[std::ffi::OsString],
+    env_lib: Option<PathBuf>,
+    env_book: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(first) = args.first().and_then(|a| a.to_str()) {
+        if first == "--library" {
+            if args.len() > 2 {
+                return Err("book_mcp --library accepts exactly one <library_dir> argument".into());
+            }
+            let Some(dir) = args.get(1).map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()) else {
+                return Err("book_mcp --library requires a non-empty <library_dir>".into());
+            };
+            return Ok(Some(dir));
+        }
+        if let Some(rest) = first.strip_prefix("--library=") {
+            if args.len() > 1 {
+                return Err("book_mcp --library=<library_dir> does not accept extra positional arguments".into());
+            }
+            if rest.trim().is_empty() {
+                return Err("book_mcp --library=<library_dir> requires a non-empty directory".into());
+            }
+            return Ok(Some(PathBuf::from(rest)));
+        }
+    }
+    if args.is_empty() && env_book.as_ref().is_none_or(|p| p.as_os_str().is_empty()) {
+        if let Some(dir) = env_lib.filter(|p| !p.as_os_str().is_empty()) {
+            return Ok(Some(dir));
+        }
+    }
+    Ok(None)
+}
+
 fn main() {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let env_book = std::env::var_os("UNDERSTAND_BOOK_DIR").map(PathBuf::from);
+    match parse_library_arg(
+        &raw_args,
+        std::env::var_os("UNDERSTAND_BOOK_LIBRARY_DIR").map(PathBuf::from),
+        env_book.clone(),
+    ) {
+        Ok(Some(lib_dir)) => {
+            let mut lib_state = match LibraryMcpState::new(lib_dir) {
+                Ok(state) => state,
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            };
+            let stdin = std::io::stdin();
+            let mut stdout = std::io::stdout();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Some(resp) = handle_library_jsonrpc_message(&mut lib_state, &line) {
+                    let out = serde_json::to_string(&resp).unwrap_or_else(|e| {
+                        format!(
+                            r#"{{"jsonrpc":"2.0","id":null,"error":{{"code":-32603,"message":"serialization failed: {e}"}}}}"#
+                        )
+                    });
+                    let _ = writeln!(stdout, "{out}");
+                    let _ = stdout.flush();
+                }
+            }
+            return;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    }
+
     let session_path = MemoryStore::default_path()
         .parent()
         .map(|parent| parent.join("session.json"));
     let (dir, book) = match resolve_book(
-        std::env::args_os().nth(1).map(PathBuf::from),
+        raw_args.into_iter().next().map(PathBuf::from),
         std::env::var_os("UNDERSTAND_BOOK_DIR").map(PathBuf::from),
         session_path,
     ) {
@@ -261,5 +336,30 @@ mod tests {
         assert!(error.contains("open a book in Understand Book"));
         assert!(error.contains("UNDERSTAND_BOOK_DIR"));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn library_flag_and_env_parse_cleanly() {
+        let dir = PathBuf::from("E:/books");
+        assert_eq!(
+            parse_library_arg(
+                &["--library".into(), "E:/books".into()],
+                None,
+                None,
+            )
+            .unwrap(),
+            Some(dir.clone())
+        );
+        assert_eq!(
+            parse_library_arg(&[], Some(dir.clone()), None).unwrap(),
+            Some(dir.clone())
+        );
+        // Explicit single-book UNDERSTAND_BOOK_DIR wins over ambient UNDERSTAND_BOOK_LIBRARY_DIR
+        assert_eq!(
+            parse_library_arg(&[], Some(dir), Some(PathBuf::from("E:/books/one"))).unwrap(),
+            None
+        );
+        assert!(parse_library_arg(&["--library".into()], None, None).is_err());
+        assert!(parse_library_arg(&["--library".into(), "E:/books".into(), "extra".into()], None, None).is_err());
     }
 }
