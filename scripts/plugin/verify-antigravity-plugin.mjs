@@ -148,6 +148,101 @@ function argumentStructureResponse(semanticInput) {
   const start = Math.max(semanticInput.lastIndexOf("\n{\n"), semanticInput.lastIndexOf('\n{"phase":'));
   const packet = JSON.parse(semanticInput.slice(start + 1));
   switch (packet.phase) {
+    case "chapter_batch":
+      return {
+        chapters: packet.units.map((u) => {
+          const lid = u.excerpts[0].lid;
+          const text = u.excerpts[0].text.slice(0, 240);
+          return {
+            unit_lid: u.unit_lid,
+            role: "foundation",
+            summary: { text, evidence_lids: [lid] },
+            key_stops: [{ id: "energy", lid, type: "claim", reason: { text, evidence_lids: [lid] } }],
+            macro_stop_ids: ["energy"],
+          };
+        }),
+      };
+    case "chapter_slice": {
+      const lid = packet.excerpts[0].lid;
+      const text = packet.excerpts[0].text.slice(0, 240);
+      return {
+        unit_lid: packet.unit_lid,
+        slice_index: packet.slice_index,
+        role_hint: "foundation",
+        summary: { text, evidence_lids: [lid] },
+        key_stops: [{ id: `sl${packet.slice_index}`, lid, type: "claim", reason: { text, evidence_lids: [lid] } }],
+      };
+    }
+    case "chapter_reduce": {
+      const firstSlice = packet.slice_observations[0];
+      const stops = packet.slice_observations
+        .flatMap((s) => s.key_stops.map((k) => ({ id: k.id, lid: k.lid, type: k.type, reason: k.reason })))
+        .slice(0, 16);
+      return {
+        chapters: [{
+          unit_lid: packet.unit_lid,
+          role: "foundation",
+          summary: firstSlice.summary,
+          key_stops: stops,
+          macro_stop_ids: stops.slice(0, 4).map((s) => s.id),
+        }],
+      };
+    }
+    case "theme_synthesis": {
+      const [c0, c1] = packet.chapters;
+      const lid0 = c0.allowed_evidence_lids[0];
+      const lid1 = c1.allowed_evidence_lids[0];
+      return {
+        throughlines: [{
+          id: "theme-energy",
+          name: "Mass and energy",
+          summary: { text: "Both chapters use rest energy to relate mass to energy.", evidence_lids: [lid0, lid1] },
+          unit_lids: [c0.unit_lid, c1.unit_lid],
+          key_stop_ids: [c0.key_stops[0].id, c1.key_stops[0].id],
+        }],
+        dependencies: [{
+          unit_lid: c1.unit_lid,
+          depends_on: c0.unit_lid,
+          prerequisite: { text: c0.source_quotes[0].text.slice(0, 240), evidence_lids: [lid0] },
+          application: { text: c1.source_quotes[0].text.slice(0, 240), evidence_lids: [lid1] },
+          rationale: "The second chapter applies the first relation.",
+        }],
+      };
+    }
+    case "theme_cluster_plan": {
+      const [c0, c1] = packet.chapters;
+      return {
+        theme_drafts: [{
+          id: `draft-${packet.cluster_id}`,
+          name: "Mass and energy",
+          question: "How does mass determine rest energy?",
+          unit_lids: [c0.unit_lid, c1.unit_lid],
+          key_stop_ids: [c0.key_stops[0].id, c1.key_stops[0].id],
+        }],
+      };
+    }
+    case "theme_verify": {
+      const [c0, c1] = packet.chapters;
+      const lid0 = c0.allowed_evidence_lids[0];
+      const lid1 = c1.allowed_evidence_lids[0];
+      return {
+        keep: true,
+        throughline: {
+          id: packet.candidate_theme.ref,
+          name: packet.candidate_theme.name,
+          summary: { text: "Both chapters use rest energy to relate mass to energy.", evidence_lids: [lid0, lid1] },
+          unit_lids: [c0.unit_lid, c1.unit_lid],
+          key_stop_ids: [c0.key_stops[0].id, c1.key_stops[0].id],
+        },
+        dependencies: [{
+          unit_lid: c1.unit_lid,
+          depends_on: c0.unit_lid,
+          prerequisite: { text: c0.source_quotes[0].text.slice(0, 240), evidence_lids: [lid0] },
+          application: { text: c1.source_quotes[0].text.slice(0, 240), evidence_lids: [lid1] },
+          rationale: "The second chapter applies the first relation.",
+        }],
+      };
+    }
     case undefined: {
       const unit = packet.parent_unit_lid;
       const evidence = packet.reference_scope.evidence_by_unit[unit];
@@ -495,10 +590,17 @@ async function driveSingleWorkerOnSharedBridge(bridge, handoffRef, rootId, testM
       const candidate = forceCliffRetry
         ? { items: fullValid.items.slice(1) }
         : fullValid;
+      // On step === 1, intentionally corrupt opaque_session_ref & candidate_sink_ref to verify
+      // executor-mcp-bridge.mjs auto-heals mistyped in-session refs for a bound child connection!
+      const simulateMistypedSessionRefs = step === 1 && action.output_contract?.work_unit_kind === "argument_packet";
       const submitArgs = {
         version: "automatic_build_executor_candidate_submit.v3",
-        opaque_session_ref: action.opaque_session_ref,
-        candidate_sink_ref: action.candidate_sink_ref,
+        opaque_session_ref: simulateMistypedSessionRefs
+          ? `${action.opaque_session_ref.slice(0, -1)}x`
+          : action.opaque_session_ref,
+        candidate_sink_ref: simulateMistypedSessionRefs
+          ? `${action.candidate_sink_ref.slice(0, -1)}x`
+          : action.candidate_sink_ref,
         candidate,
       };
       rpcCount += 1;
@@ -739,6 +841,12 @@ async function verifySharedBridgeConcurrentBuild() {
     assert.equal(argStartRun.status, 0, `argument-book start failed: ${argStartRun.stderr}`);
     let argStatus = JSON.parse(argStartRun.stdout);
     assert(argStatus.runRoot, "Missing runRoot from argument-book start");
+    for (const s of argStatus.spawn ?? []) {
+      assert(
+        /^abhandoff1_[a-f0-9]{12}$/u.test(s.opaque_handoff_ref),
+        `Expected 12-hex short handoff ref from argument-book start, got: ${s.opaque_handoff_ref}`,
+      );
+    }
     let totalFastPathGenerates = 0;
     let totalMultiSliceBatches = 0;
     try {

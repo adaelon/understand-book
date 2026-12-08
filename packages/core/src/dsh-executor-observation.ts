@@ -20,7 +20,7 @@ export function readDshExecutorObservation(value: unknown): DshExecutorObservati
   if (!v || typeof v !== "object" || required.some(k => !(k in v))
     || Object.keys(v).some(k => ![...required, "last_operation", "done", "code", "engine_error"].includes(k))
     || v.version !== "dsh_executor_observation.v1" || typeof v.launch_id !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/u.test(v.launch_id)
-    || !/^abhandoff1_[a-f0-9]{64}$/u.test(v.opaque_handoff_ref)
+    || !/^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u.test(v.opaque_handoff_ref)
     || !/^abdispatchslot1_[a-f0-9]{64}$/u.test(v.dispatch_slot_ref)
     || !["receipt", "bootstrap", "open", "connection", "runtime", "cancelled", "cleanup"].includes(v.outcome)
     || (v.calls !== null && (!Number.isSafeInteger(v.calls) || v.calls < 0))

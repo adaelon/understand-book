@@ -142,7 +142,7 @@ export async function serveArgumentBookRun(file: string): Promise<void> {
       switch (message.op) {
         case "poll": answer = engine.poll(checkedSlots(message.slots), message.ended ?? []); break;
         case "cancel": answer = engine.cancel(); break;
-        case "claim": answer = engine.claim(message.ref); break;
+        case "claim": answer = await engine.claimAsync(message.ref); break;
         case "generationStart": engine.generationStart(message.ref, message.packetId); answer = {}; break;
         case "submit": engine.submit(message.ref, message.packetId, message.candidate, message.mcpCallsSincePreviousSubmit, message.transportFailure); answer = {}; break;
         default: throw new Error("Unknown run operation");
@@ -158,6 +158,7 @@ export async function serveArgumentBookRun(file: string): Promise<void> {
   function finish() {
     if (closing || engine.state === "running") return;
     closing = true;
+    engine.flushWaiters();
     write(resultFile, engine.status());
     server.close();
   }

@@ -63,7 +63,7 @@ export function createExecutorHost(
 
   async function launchOwned(input: ExecutorLaunch, signal: AbortSignal) {
     if (closed || input.signal.aborted) throw new Error("executor_host_closed");
-    if (!/^abhandoff1_[a-f0-9]{64}$/u.test(input.opaque_handoff_ref)) {
+    if (!/^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u.test(input.opaque_handoff_ref)) {
       throw new Error("executor_handoff_invalid");
     }
     const binding: ExecutorBinding = {

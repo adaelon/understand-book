@@ -45,7 +45,7 @@ Use **only** the four tools on the `understand_book_executor_mcp` MCP server (ex
 
 ### Step 1: Open the assigned handoff
 
-Copy the complete `opaque_handoff_ref` literal (`abhandoff1_<64 lowercase hex chars>`) from the caller's prompt once and call `executor_open` with:
+Copy the complete `opaque_handoff_ref` literal (`abhandoff1_<12 or 64 lowercase hex chars>`) from the caller's prompt once and call `executor_open` with:
 
 ```json
 {

@@ -8,6 +8,7 @@ import { resolveArgumentBookWorker } from "../../../skills/build/argument-book-w
 
 vi.mock("../../../skills/build/argument-book-worker-client", () => ({ resolveArgumentBookWorker: vi.fn() }));
 const open = { version: "automatic_build_executor_open_request.v3", opaque_handoff_ref: "abhandoff1_" + "a".repeat(64) };
+const shortOpen = { version: "automatic_build_executor_open_request.v3", opaque_handoff_ref: "abhandoff1_9f2a7c4b1e8d" };
 
 function worker(queue: ArgumentBookWorkerQueue) {
   vi.mocked(resolveArgumentBookWorker).mockReturnValue(queue);
@@ -68,10 +69,15 @@ describe("Codex argument packet execution", () => {
     const start = vi.fn<NonNullable<ArgumentBookWorkerQueue["start"]>>();
     const submit = vi.fn<ArgumentBookWorkerQueue["submit"]>();
     const call = worker({ claim, start, submit });
-    expect(await call("executor.open", open)).toEqual({ kind: "WAIT", retry_after_ms: 5 });
-    const firstDelivery = await call("executor.open", open);
+    expect(await call("executor.open", shortOpen)).toEqual({ kind: "WAIT", retry_after_ms: 5 });
+    const firstDelivery = await call("executor.open", shortOpen);
+    if (firstDelivery.kind === "DELIVER_INPUT") {
+      expect(firstDelivery.next_request.opaque_session_ref).toMatch(/^absession1_[a-f0-9]{12}$/);
+      expect(firstDelivery.next_request.generation_input_ref).toMatch(/^abinput1_[a-f0-9]{12}$/);
+    }
     expect(start).not.toHaveBeenCalled();
     const generated = await generate(call, firstDelivery);
+    expect(generated.request.candidate_sink_ref).toMatch(/^absink1_[a-f0-9]{12}$/);
     expect(start.mock.calls).toEqual([[first.id]]);
     expect(submit).not.toHaveBeenCalled();
     expect(generated.batchCount).toBeGreaterThan(1);

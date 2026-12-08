@@ -16,7 +16,7 @@ const MAX_BUNDLED_DELIVERED_CHUNKS_BYTES = 6_900;
 const WORKER_IDLE_TTL_MS = 35 * 60_000;
 
 const UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
-const HANDOFF_REF_RE = /^abhandoff1_[a-f0-9]{64}$/u;
+const HANDOFF_REF_RE = /^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
 
 const TOOL_NAME_TO_UPSTREAM = Object.freeze({
   executor_open: "executor.open",
@@ -46,7 +46,7 @@ const ADVERTISED_TOOLS = Object.freeze([
         },
         opaque_handoff_ref: {
           type: "string",
-          description: "Copy the complete assigned opaque handoff ref verbatim (abhandoff1_<64 hex chars>).",
+          description: "Copy the complete assigned opaque handoff ref verbatim (abhandoff1_<12 or 64 hex chars>).",
         },
       },
     },
@@ -291,6 +291,64 @@ class UpstreamWorkerConnection {
     this.pendingFinalBatchAck = null;
     this.pendingGenerateCall = null;
     this.lastReplayableCall = null;
+    this.activeSessionRef = null;
+    this.activeInputRef = null;
+    this.activeSinkRef = null;
+    this.issuedRefs = new Set();
+  }
+
+  normalizeBoundCallerArgs(upstreamTool, rawArgs, meta) {
+    if (!this.boundHandoffRef || !isRecord(rawArgs) || !isRecord(meta)) return rawArgs;
+    const callerId = meta["antigravity.google/conversation_id"];
+    if (typeof callerId !== "string" || !UUID_RE.test(callerId)) return rawArgs;
+
+    if (
+      upstreamTool === "executor.open" &&
+      typeof rawArgs.opaque_handoff_ref === "string" &&
+      rawArgs.opaque_handoff_ref.length > 0 &&
+      !HANDOFF_REF_RE.test(rawArgs.opaque_handoff_ref)
+    ) {
+      return { ...rawArgs, opaque_handoff_ref: this.boundHandoffRef };
+    }
+    if (
+      (upstreamTool === "executor.input.next" || upstreamTool === "executor.generation.start") &&
+      this.activeSessionRef &&
+      this.activeInputRef &&
+      typeof rawArgs.opaque_session_ref === "string" &&
+      typeof rawArgs.generation_input_ref === "string"
+    ) {
+      const sessionTypo =
+        rawArgs.opaque_session_ref !== this.activeSessionRef && !this.issuedRefs.has(rawArgs.opaque_session_ref);
+      const inputTypo =
+        rawArgs.generation_input_ref !== this.activeInputRef && !this.issuedRefs.has(rawArgs.generation_input_ref);
+      if (sessionTypo || inputTypo) {
+        return {
+          ...rawArgs,
+          ...(sessionTypo ? { opaque_session_ref: this.activeSessionRef } : {}),
+          ...(inputTypo ? { generation_input_ref: this.activeInputRef } : {}),
+        };
+      }
+    }
+    if (
+      upstreamTool === "executor.submit_candidate" &&
+      this.activeSessionRef &&
+      this.activeSinkRef &&
+      typeof rawArgs.opaque_session_ref === "string" &&
+      typeof rawArgs.candidate_sink_ref === "string"
+    ) {
+      const sessionTypo =
+        rawArgs.opaque_session_ref !== this.activeSessionRef && !this.issuedRefs.has(rawArgs.opaque_session_ref);
+      const sinkTypo =
+        rawArgs.candidate_sink_ref !== this.activeSinkRef && !this.issuedRefs.has(rawArgs.candidate_sink_ref);
+      if (sessionTypo || sinkTypo) {
+        return {
+          ...rawArgs,
+          ...(sessionTypo ? { opaque_session_ref: this.activeSessionRef } : {}),
+          ...(sinkTypo ? { candidate_sink_ref: this.activeSinkRef } : {}),
+        };
+      }
+    }
+    return rawArgs;
   }
 
   slicePendingInputBatch(requestedAckOrdinal) {
@@ -672,6 +730,16 @@ class UpstreamWorkerConnection {
       }
 
       await this.ensureInitialized();
+      const rawClientCallKey = canonicalJson({ tool: upstreamTool, args: args ?? null });
+      if (
+        this.lastReplayableCall &&
+        (rawClientCallKey === this.lastReplayableCall.rawKey || rawClientCallKey === this.lastReplayableCall.key) &&
+        !(upstreamTool === "executor.open" && this.lastReplayableCall.actionKind === "WAIT")
+      ) {
+        recordControlDiagnostic(meta, ordinal, upstreamTool, args, this.lastReplayableCall.parsedText);
+        return this.lastReplayableCall.result;
+      }
+      args = this.normalizeBoundCallerArgs(upstreamTool, args, meta);
       const clientCallKey = canonicalJson({ tool: upstreamTool, args: args ?? null });
       if (
         this.lastReplayableCall &&
@@ -686,6 +754,7 @@ class UpstreamWorkerConnection {
         if (isRecord(out.parsedText) && out.parsedText.version === SESSION_PROTOCOL) {
           const action = isRecord(out.parsedText.action) ? out.parsedText.action : undefined;
           this.lastReplayableCall = {
+            rawKey: rawClientCallKey,
             key: clientCallKey,
             actionKind: action?.kind,
             parsedText: out.parsedText,
@@ -700,6 +769,28 @@ class UpstreamWorkerConnection {
           } else {
             this.pendingFinalBatchAck = null;
           }
+          if (action?.kind === "DELIVER_INPUT" && isRecord(action.next_request)) {
+            this.activeSessionRef = action.next_request.opaque_session_ref ?? null;
+            this.activeInputRef = action.next_request.generation_input_ref ?? null;
+            this.activeSinkRef = null;
+          } else if (action?.kind === "INPUT_BATCH" && isRecord(action.batch)) {
+            this.activeSessionRef = action.batch.opaque_session_ref ?? null;
+            this.activeInputRef = action.batch.generation_input_ref ?? null;
+            this.activeSinkRef = null;
+          } else if (action?.kind === "GENERATE") {
+            this.activeSessionRef = action.opaque_session_ref ?? null;
+            this.activeInputRef = isRecord(action.delivered_input)
+              ? action.delivered_input.generation_input_ref ?? null
+              : null;
+            this.activeSinkRef = action.candidate_sink_ref ?? null;
+          } else if (action?.kind === "WAIT" || action?.kind === "DONE") {
+            this.activeSessionRef = null;
+            this.activeInputRef = null;
+            this.activeSinkRef = null;
+          }
+          if (this.activeSessionRef) this.issuedRefs.add(this.activeSessionRef);
+          if (this.activeInputRef) this.issuedRefs.add(this.activeInputRef);
+          if (this.activeSinkRef) this.issuedRefs.add(this.activeSinkRef);
         } else {
           this.lastReplayableCall = null;
           this.pendingFinalBatchAck = null;

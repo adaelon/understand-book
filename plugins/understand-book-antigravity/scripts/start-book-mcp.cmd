@@ -1,9 +1,17 @@
 @echo off
 setlocal
 set "SCRIPT_DIR=%~dp0"
-if defined UNDERSTAND_BOOK_MCP_BIN (
-  if exist "%UNDERSTAND_BOOK_MCP_BIN%" (
-    "%UNDERSTAND_BOOK_MCP_BIN%" %*
+set "MCP_BIN=%UNDERSTAND_BOOK_MCP_BIN%"
+if not defined MCP_BIN (
+  if defined UNDERSTAND_BOOK_BUILD_EXE (
+    for %%I in ("%UNDERSTAND_BOOK_BUILD_EXE%") do (
+      if exist "%%~dpIbook-mcp-x86_64-pc-windows-msvc.exe" set "MCP_BIN=%%~dpIbook-mcp-x86_64-pc-windows-msvc.exe"
+    )
+  )
+)
+if defined MCP_BIN (
+  if exist "%MCP_BIN%" (
+    "%MCP_BIN%" %*
     exit /b %ERRORLEVEL%
   )
 )

@@ -166,11 +166,11 @@ const MAX_CANDIDATE_BYTES = 4 * 1_048_576;
 const MAX_SEMANTIC_ATTEMPTS = 3;
 const MAX_LEASE_EPOCHS = 3;
 const SEMANTIC_PROMPT_SEPARATOR = "<!-- AUTOMATIC_BUILD_EXECUTOR_SEMANTIC_PROMPT -->";
-const OPAQUE_HANDOFF_REF = /^abhandoff1_[a-f0-9]{64}$/u;
-const OPAQUE_SESSION_REF = /^absession1_[a-f0-9]{64}$/u;
-const GENERATION_INPUT_REF = /^abinput1_[a-f0-9]{64}$/u;
+const OPAQUE_HANDOFF_REF = /^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
+const OPAQUE_SESSION_REF = /^absession1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
+const GENERATION_INPUT_REF = /^abinput1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
 const GENERATION_GRANT_REF = /^abgrant1_[a-f0-9]{64}$/u;
-const CANDIDATE_SINK_REF = /^absink1_[a-f0-9]{64}$/u;
+const CANDIDATE_SINK_REF = /^absink1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const PRIVATE_ARTIFACT_TYPES = new Set<IntentArtifactCompatibilityType>([
   "timeline",

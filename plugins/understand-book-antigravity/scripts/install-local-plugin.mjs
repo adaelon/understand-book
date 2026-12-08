@@ -43,9 +43,46 @@ function resolveFastNodeBinary() {
   return process.execPath;
 }
 
+function resolveBookMcpSetup() {
+  const repoRoot = path.resolve(sourcePluginRoot, "..", "..");
+  const candidates = [];
+  if (process.env.UNDERSTAND_BOOK_MCP_BIN) candidates.push(process.env.UNDERSTAND_BOOK_MCP_BIN);
+  if (process.env.UNDERSTAND_BOOK_BUILD_EXE) {
+    candidates.push(path.join(path.dirname(process.env.UNDERSTAND_BOOK_BUILD_EXE), "book-mcp-x86_64-pc-windows-msvc.exe"));
+  }
+  candidates.push(path.join(repoRoot, "dist", "book-mcp", "x86_64-pc-windows-msvc", "book-mcp-x86_64-pc-windows-msvc.exe"));
+  const mcpBin = candidates.find((p) => existsSync(p));
+  const libraryDir = process.env.UNDERSTAND_BOOK_LIBRARY_DIR ?? path.join(repoRoot, ".understand-book");
+  if (mcpBin && existsSync(libraryDir)) {
+    return { mcpBin: mcpBin.replace(/\\/gu, "/"), libraryDir: libraryDir.replace(/\\/gu, "/") };
+  }
+  return null;
+}
+
 mkdirSync(targetRoot, { recursive: true });
 removeStaleEntries(sourcePluginRoot, targetRoot);
 cpSync(sourcePluginRoot, targetRoot, { recursive: true, force: true });
+
+const bookMcpSetup = resolveBookMcpSetup();
+const installedMcpConfigPath = path.join(targetRoot, "mcp_config.json");
+if (bookMcpSetup && existsSync(installedMcpConfigPath)) {
+  writeFileSync(
+    installedMcpConfigPath,
+    JSON.stringify(
+      {
+        mcpServers: {
+          book: {
+            command: bookMcpSetup.mcpBin,
+            args: ["--library", bookMcpSetup.libraryDir],
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+}
 
 // Pin the installed agent's MCP launcher directly to node.exe + bridge path (~30ms cold start)
 // so even the very first cold subagent invocation after an Antigravity restart avoids PowerShell startup latency.

@@ -39,7 +39,7 @@ export interface ArgumentBookWorkerQueue {
 const prompt = "Read the shared evidence once. Return one JSON candidate for the assigned packet, following its per-target contracts and allowed evidence ranges.";
 const digest = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
 const promptDigest = digest(prompt);
-const ref = (prefix: string) => prefix + randomBytes(32).toString("hex");
+const ref = (prefix: string) => prefix + randomBytes(6).toString("hex");
 const profile = Object.freeze({
   ...CODEX_BUILD_EXECUTION_PROFILE_V1,
   transport_profile: createExecutorTransportProfile({

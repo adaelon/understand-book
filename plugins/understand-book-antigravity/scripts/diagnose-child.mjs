@@ -4,7 +4,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
-const HANDOFF = /^abhandoff1_[a-f0-9]{64}$/u;
+const HANDOFF = /^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
 const OPERATIONS = new Set([
   "executor.open",
   "executor.input.next",

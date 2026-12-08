@@ -36,17 +36,17 @@ export interface BuildExecutorToolContractV1 {
 
 const HANDOFF_REF_SCHEMA = Object.freeze({
   type: "string",
-  pattern: "^abhandoff1_[a-f0-9]{64}$",
+  pattern: "^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
   maxLength: 75,
 });
 const SESSION_REF_SCHEMA = Object.freeze({
   type: "string",
-  pattern: "^absession1_[a-f0-9]{64}$",
+  pattern: "^absession1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
   maxLength: 75,
 });
 const INPUT_REF_SCHEMA = Object.freeze({
   type: "string",
-  pattern: "^abinput1_[a-f0-9]{64}$",
+  pattern: "^abinput1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
   maxLength: 73,
 });
 const ORDINAL_SCHEMA = Object.freeze({
@@ -55,7 +55,7 @@ const ORDINAL_SCHEMA = Object.freeze({
 });
 const SINK_REF_SCHEMA = Object.freeze({
   type: "string",
-  pattern: "^absink1_[a-f0-9]{64}$",
+  pattern: "^absink1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
   maxLength: 72,
 });
 const JSON_VALUE_SCHEMA = Object.freeze({
@@ -204,7 +204,7 @@ export function validateClosedToolRequest(toolName: BuildExecutorToolNameV1, req
   }
   if (toolName === "executor.open"
     && (typeof record.opaque_handoff_ref !== "string"
-      || !/^abhandoff1_[a-f0-9]{64}$/u.test(record.opaque_handoff_ref))) {
+      || !/^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u.test(record.opaque_handoff_ref))) {
     throw new BuildExecutorInvalidArgumentsError("opaque_handoff_ref");
   }
 }

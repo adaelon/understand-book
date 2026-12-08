@@ -6,7 +6,7 @@ import { validateAutomaticBuildOpenCallCorrection, type AutomaticBuildOpenCallCo
 
 const UUID_SOURCE = "[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}";
 const UUID = new RegExp(`^${UUID_SOURCE}$`, "u");
-const HANDOFF = /^abhandoff1_[a-f0-9]{64}$/u;
+const HANDOFF = /^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
 const OPERATIONS = new Set(["executor.open", "executor.input.next", "executor.generation.start", "executor.submit_candidate"]);
 const CODES = new Set(["invalid_arguments", "protocol_incompatible", "handoff_ref_mismatch", "connection_terminal", "executor_internal"]);
 function object(value: unknown): value is Record<string, any> {

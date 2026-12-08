@@ -3,10 +3,10 @@ import { canonicalAutomaticBuildJson } from "./automatic-build-protocol";
 import { BuildExecutorInvalidArgumentsError, type BuildExecutorToolNameV1 } from "./build-executor-tool-contract";
 import { validateExecutorInputManifestV4 } from "./build-executor-input-manifest";
 
-const OPAQUE_HANDOFF_REF = /^abhandoff1_[a-f0-9]{64}$/u;
-const OPAQUE_SESSION_REF = /^absession1_[a-f0-9]{64}$/u;
-const GENERATION_INPUT_REF = /^abinput1_[a-f0-9]{64}$/u;
-const CANDIDATE_SINK_REF = /^absink1_[a-f0-9]{64}$/u;
+const OPAQUE_HANDOFF_REF = /^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
+const OPAQUE_SESSION_REF = /^absession1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
+const GENERATION_INPUT_REF = /^abinput1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
+const CANDIDATE_SINK_REF = /^absink1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u;
 
 export interface BuildExecutorToolCallV1 {
   tool_name: BuildExecutorToolNameV1;

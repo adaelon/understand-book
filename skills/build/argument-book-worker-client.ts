@@ -10,7 +10,7 @@ export interface ArgumentBookAddress {
 }
 
 export function argumentBookHandoffPath(registryRoot: string, ref: string): string {
-  if (!/^abhandoff1_[0-9a-f]{64}$/.test(ref)) throw new Error("Invalid argument book handoff");
+  if (!/^abhandoff1_(?:[0-9a-f]{12}|[0-9a-f]{64})$/.test(ref)) throw new Error("Invalid argument book handoff");
   return path.join(registryRoot, "argument-book", "handoffs", ref + ".json");
 }
 

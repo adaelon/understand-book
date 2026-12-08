@@ -26,8 +26,8 @@ export function validateExecutorInputManifestV4(value: unknown): AutomaticBuildE
   const record = exactObject(value, ["version", "opaque_session_ref", "generation_input_ref", "execution_profile",
     "transport_profile", "segments", "total_chunk_count"]);
   if (record.version !== "automatic_build_executor_input_manifest.v4"
-    || typeof record.opaque_session_ref !== "string" || !/^absession1_[a-f0-9]{64}$/u.test(record.opaque_session_ref)
-    || typeof record.generation_input_ref !== "string" || !/^abinput1_[a-f0-9]{64}$/u.test(record.generation_input_ref)) {
+    || typeof record.opaque_session_ref !== "string" || !/^absession1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u.test(record.opaque_session_ref)
+    || typeof record.generation_input_ref !== "string" || !/^abinput1_(?:[a-f0-9]{12}|[a-f0-9]{64})$/u.test(record.generation_input_ref)) {
     throw new Error("executor manifest identity is invalid");
   }
   const profile = resolveBuildExecutionProfile(record.execution_profile);
