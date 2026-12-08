@@ -89,7 +89,7 @@ export function useNoteLauncher(element: Ref<HTMLElement | null>, owner: () => s
       const rect = element.value.getBoundingClientRect();
       if (rect.width && rect.height) size.value = { width: rect.width, height: rect.height };
     }
-    const regions = '.agent-input, .board-conversation, .personal-chat-composer, .workspace-mobile-nav, .music-example-piano';
+    const regions = '.agent-input, .coach-composer, .board-conversation, .personal-chat-composer, .workspace-mobile-nav, .music-example-piano';
     const controls = 'button, a[href], input, textarea, select, summary, [role="button"], [role="tab"], [contenteditable="true"]';
     const found = Array.from(document.querySelectorAll(`${regions}, ${controls}`)).filter(target =>
       !target.closest('[data-personal-notes]') && !target.parentElement?.closest(regions));

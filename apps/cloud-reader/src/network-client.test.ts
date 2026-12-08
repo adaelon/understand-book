@@ -135,6 +135,37 @@ describe('MU8 authorized browser context', () => {
     await expect(api.closedBook({action:'state',chat_session_id:'chat'})).resolves.toBeNull();
     expect(network.value.workspace?.revision).toBe(4);
   });
+  it('routes thinkingCoach state/step via workspaceRead and control mutations via workspaceAction', async () => {
+    const envelope = {
+      session: { id: 'coach-1', chat_session_id: 'chat', source_id: 'b', source_revision: 'rev1', revision: 1, mode: 'coach', status: 'selecting_task', can_resume: false, pinned_intermediates: [], assisted: false, halted_or_aborted: false, visible_turn_ids: [], draft: '' },
+      messages: [],
+      readiness: { source_id: 'b', source_revision: 'rev1', decision: { track: 'quantitative_challenge', anchor_lids: ['1.1'], heading: '§1.1', summary_cues: ['KKT'] } },
+      patterns: [],
+    };
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/workspaces/w/tutor/thinking-coach') {
+        const body = JSON.parse(String(init?.body));
+        if (body.action === 'state') {
+          expect(body).toMatchObject({ action: 'state', generation: 2, expected_revision: 3 });
+          return json({ ...scene, revision: 3, result: envelope });
+        }
+        expect(body).toMatchObject({ action: 'set_mode', mode: 'coach', generation: 2, expected_revision: 3 });
+        return json({ ...scene, revision: 4, result: envelope });
+      }
+      if (url === '/api/workspaces/w/tutor/coach-step') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ step_kind: 'start_book_challenge', operation_id: 'op-step', revision: 1, generation: 2, expected_revision: 4 });
+        return json({ result: { ...envelope, session: { ...envelope.session, revision: 2, status: 'executing_task' } } });
+      }
+      return json(scene);
+    });
+    vi.stubGlobal('fetch', fetch);
+    await expect(api.thinkingCoach({ action: 'state', chat_session_id: 'chat' })).resolves.toEqual(envelope);
+    expect(network.value.workspace?.revision).toBe(3);
+    await expect(api.thinkingCoach({ action: 'set_mode', mode: 'coach', chat_session_id: 'chat', operation_id: 'op-mode', revision: 0 })).resolves.toEqual(envelope);
+    expect(network.value.workspace?.revision).toBe(4);
+    await expect(api.thinkingCoachStep({ step_kind: 'start_book_challenge', chat_session_id: 'chat', operation_id: 'op-step', revision: 1 })).resolves.toMatchObject({ session: { revision: 2, status: 'executing_task' } });
+    expect(network.value.workspace?.revision).toBe(4);
+  });
   it('admits the first whole-board question once into the chat created for it', async () => {
     installWorkspace({ ...scene, selected_chat: null });
     let current = { ...scene, selected_chat: null } as NetworkWorkspace;

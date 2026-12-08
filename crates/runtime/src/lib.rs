@@ -47,6 +47,7 @@ mod teaching_review_issues;
 mod tutor_assessment;
 pub mod tutor_review_input;
 pub mod tutor_coach;
+pub mod thinking_coach;
 pub mod tutor_continuation;
 #[cfg(test)]
 mod tutor_continuation_tests;

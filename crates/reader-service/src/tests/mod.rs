@@ -26,6 +26,7 @@
     pub mod tutor_response_fit_tests;
     pub mod tutor_presentation_tests;
     pub mod tutor_understanding_view_tests;
+    pub mod thinking_coach_tests;
     use super::*;
     use base_schema::{
         sample_base, FormulaComposition, FormulaParameter, FormulaSemantics, LidNode, NodeKind,

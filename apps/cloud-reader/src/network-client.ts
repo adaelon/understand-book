@@ -312,7 +312,7 @@ export async function workspaceRead<T = unknown>(action: string, body: Record<st
   }, signal);
 }
 const readActions = new Set(['boards/list', 'boards/read', 'boards/conversation', 'boards/catalog', 'boards/search', 'boards/related', 'boards/source.resolve', 'boards/source.read', 'boards/presentation.read', 'boards/presentation.observe', 'memory/presentation.read', 'memory/presentation.observe', 'reader/state', 'profile/manifest', 'profile/memory', 'memory/recall', 'memory/prepare_note',
-  'reader/paper_minimap.state', 'reader/pdf_selection.resolve', 'reader/pdf_ranges.project', 'agent/source.resolve', 'agent/source.read', 'notes/source.read', 'reader/selection.translate', 'reader/guidance', 'tutor/ask-step', 'tutor/grade', 'knowledge/tree', 'knowledge/resume']);
+  'reader/paper_minimap.state', 'reader/pdf_selection.resolve', 'reader/pdf_ranges.project', 'agent/source.resolve', 'agent/source.read', 'notes/source.read', 'reader/selection.translate', 'reader/guidance', 'tutor/ask-step', 'tutor/grade', 'tutor/coach-step', 'knowledge/tree', 'knowledge/resume']);
 
 interface Admission extends RunDescriptor {
   dispatch_state: string; persistence_state: string; snapshot?: RunSnapshot;
@@ -507,6 +507,8 @@ export async function networkRequest<T>(method: 'GET' | 'POST', path: string, bo
     value = result.result;
   } else if (path === '/reader/voice-status' || path === '/reader/voice-transcribe') {
     value = (await workspaceRead<{ result: unknown }>(path.slice(1), input, signal)).result;
+  } else if (path === '/tutor/thinking-coach' && (!input.action || input.action === 'state' || input.action === 'readiness')) {
+    value = (await workspaceRead<{ result: unknown }>('tutor/thinking-coach', input, signal)).result;
   } else {
     const action = path === '/agent/presentation.state.save' ? 'presentation/save' : path.split('?')[0].slice(1);
     const request = readActions.has(action) ? workspaceRead : workspaceAction;

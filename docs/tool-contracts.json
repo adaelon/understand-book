@@ -100036,13 +100036,13 @@
           },
           "opaque_session_ref": {
             "type": "string",
-            "pattern": "^absession1_[a-f0-9]{64}$",
+            "pattern": "^absession1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
             "maxLength": 75,
             "description": "Delivery session ref whose complete input you consumed."
           },
           "generation_input_ref": {
             "type": "string",
-            "pattern": "^abinput1_[a-f0-9]{64}$",
+            "pattern": "^abinput1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
             "maxLength": 73,
             "description": "Input ref paired with that delivery session."
           },
@@ -100085,13 +100085,13 @@
           },
           "opaque_session_ref": {
             "type": "string",
-            "pattern": "^absession1_[a-f0-9]{64}$",
+            "pattern": "^absession1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
             "maxLength": 75,
             "description": "Delivery session ref from the current DELIVER_INPUT.next_request."
           },
           "generation_input_ref": {
             "type": "string",
-            "pattern": "^abinput1_[a-f0-9]{64}$",
+            "pattern": "^abinput1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
             "maxLength": 73,
             "description": "Input ref from that same delivery; keep it paired with its session."
           },
@@ -100138,7 +100138,7 @@
           },
           "opaque_handoff_ref": {
             "type": "string",
-            "pattern": "^abhandoff1_[a-f0-9]{64}$",
+            "pattern": "^abhandoff1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
             "maxLength": 75,
             "description": "Copy the complete assigned opaque handoff ref; its record version does not change this request version."
           }
@@ -100175,13 +100175,13 @@
           },
           "opaque_session_ref": {
             "type": "string",
-            "pattern": "^absession1_[a-f0-9]{64}$",
+            "pattern": "^absession1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
             "maxLength": 75,
             "description": "Generation session ref from the current GENERATE, not DELIVER_INPUT."
           },
           "candidate_sink_ref": {
             "type": "string",
-            "pattern": "^absink1_[a-f0-9]{64}$",
+            "pattern": "^absink1_(?:[a-f0-9]{12}|[a-f0-9]{64})$",
             "maxLength": 72,
             "description": "Private sink ref paired with that current generation session; a replacement generation supplies a new pair."
           },

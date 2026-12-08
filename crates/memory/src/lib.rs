@@ -28,6 +28,7 @@ mod review;
 mod review_revision;
 pub mod learning;
 pub mod closed_book;
+pub mod thinking_coach;
 pub mod course;
 pub mod course_resumption;
 pub mod teaching;

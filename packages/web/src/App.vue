@@ -7440,6 +7440,7 @@ watch(sending, (next,previous) => { if (previous && !next) {
         :unquoted-note-placement-available="unquotedNotePlacementAvailable"
         :note-placement-surface="notePlacementSurface"
         :note-source-fingerprint="noteSourceFingerprint"
+        :reading-anchor-lid="readingAnchorLid"
         :selected-lid="selectedLid"
         :selected-formula="selectedFormula"
         :formula-selected="selectedSegment?.kind === 'formula'"

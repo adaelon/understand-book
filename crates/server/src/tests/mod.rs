@@ -181,3 +181,4 @@ use reader_service::service_error;
 use reader_service::tests::runtime_access::*;
 
 mod model_settings_tests;
+mod thinking_coach_tests;

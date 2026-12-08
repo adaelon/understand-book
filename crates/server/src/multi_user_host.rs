@@ -1061,7 +1061,7 @@ pub(crate) fn dispatch(
                     reply.waiting = Some(PendingReply::Voice(task));
                     return Ok(reply);
                 }
-                if matches!(action, "reader/guidance" | "tutor/ask-step" | "tutor/grade") {
+                if matches!(action, "reader/guidance" | "tutor/ask-step" | "tutor/grade" | "tutor/coach-step") {
                     let task = crate::reading_guidance::PreparedGuidance::prepare(access, context, &id, action, &input)?;
                     let mut reply = HttpReply::json(Value::Null);
                     reply.waiting = Some(PendingReply::Guidance(task));

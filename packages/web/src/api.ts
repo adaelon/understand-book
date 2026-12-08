@@ -1690,6 +1690,8 @@ export const api = {
   agentSourceRead: (turn_id: string, source_ref_id: string, options: SourceWindowRequest, note_mem_id?: string) =>
     http<BoardSourceReadResponse>("POST", "/agent/source.read", { source: { turn_id, source_ref_id, note_mem_id }, ...options }),
   closedBook: (request: { action: string; chat_session_id: string; operation_id?: string; revision?: number; target?: string; course_run_id?: string; answer_turn_id?: string; draft?: string }) => http<import('./generated/ClosedBookPractice').ClosedBookPractice | null>('POST', '/tutor/closed-book', request),
+  thinkingCoach: (request: ThinkingCoachControlRequest) => http<ThinkingCoachEnvelope>('POST', '/tutor/thinking-coach', { ...request, locale: request.locale ?? getLocale() }),
+  thinkingCoachStep: (request: ThinkingCoachStepRequest, signal?: AbortSignal) => http<ThinkingCoachEnvelope>('POST', '/tutor/coach-step', { ...request, locale: request.locale ?? getLocale() }, signal),
   learningTasks: () => http<{tasks: import('./learning-tasks').LearningTaskView[]}>('GET', '/learning-task'),
   selectLearningTask: (request: import('./learning-tasks').LearningTaskSelection) => http('POST', '/learning-task', request),
   tutorState: () => http<import('./generated/TutorState').TutorState>('GET', '/tutor/state'),
@@ -1798,4 +1800,45 @@ export interface VoiceModelStatus {
   model_name: string;
   model_size_bytes: number;
   download: VoiceModelDownloadProgress;
+}
+
+export interface ThinkingCoachMessage {
+  id: string;
+  user: string;
+  answer: string;
+  explain_direct: boolean;
+  scaffold_first_step?: boolean;
+  status: import('./generated/CoachSessionStatus').CoachSessionStatus;
+}
+
+export interface ThinkingCoachEnvelope {
+  session: import('./generated/CoachSessionView').CoachSessionView | null;
+  messages: ThinkingCoachMessage[];
+  readiness: import('./generated/CoachChallengeReadiness').CoachChallengeReadiness;
+  patterns: import('./generated/ThinkingPatternEntry').ThinkingPatternEntry[];
+}
+
+export interface ThinkingCoachControlRequest {
+  action: 'state' | 'set_mode' | 'reset_task' | 'pause' | 'resume' | 'abort' | 'draft' | 'submit_reflection';
+  chat_session_id?: string;
+  operation_id?: string;
+  revision?: number;
+  mode?: import('./generated/ReadingInteractionMode').ReadingInteractionMode;
+  choice?: import('./generated/SelfAttributionChoice').SelfAttributionChoice;
+  draft?: string;
+  top_lid?: string;
+  anchor_lids?: string[];
+  locale?: 'zh-CN' | 'en';
+}
+
+export interface ThinkingCoachStepRequest {
+  step_kind: 'start_book_challenge' | 'start_external_case' | 'respond' | 'explain_direct' | 'scaffold_first_step';
+  chat_session_id?: string;
+  operation_id: string;
+  revision: number;
+  text?: string;
+  top_lid?: string;
+  anchor_lids?: string[];
+  timestamp_ms?: number;
+  locale?: 'zh-CN' | 'en';
 }

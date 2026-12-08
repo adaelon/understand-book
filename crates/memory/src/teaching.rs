@@ -154,6 +154,9 @@ pub enum TeachingFact {
     PracticeChecked,
     ClosedBookChanged,
     ClosedBookProposed,
+    ThinkingCoachChanged,
+    ThinkingCoachExchange,
+    ThinkingPatternRecorded,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]

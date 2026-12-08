@@ -1,5 +1,11 @@
 # Linux 多人阅读现网运行说明
 
+2026-12-07 **09:58 HKT** 已在 `115.190.121.150` 重启恢复后清理残留编译目录并完成前端热更新（沿用 `thinking-coach-20261206` 服务端，重启后服务 PID **658**，control schema 保持 **24**，`control.sqlite` 完整性校验 `ok`、50 个账号、33 份出版物；根分区恢复至 **4.5 GiB 可用 / 89% 已用**，`2.0 GiB` `/swapfile` 与 `understand-book-multi`、`nginx`、两项定时器均为 `active`）。本次上线全站对话区「上下两行定死空间」修复：移除教练页外围定死档位条/锚点条/8 条子结论条（统一移入 `.coach-scroll` 且子结论按安全前缀去重并默认折叠抽屉，全量 KaTeX 公式渲染），移动端输入框 `16px` 防 iOS Safari 自动放大裁边、多行输入自动伸缩、悬浮「记一下」避让 `.coach-composer`，并同步收紧答疑底栏单行、个人讨论、闭卷「练到会」与画板讨论区。旧入口文件备份于 `/opt/understand-book/backups/dialogue-space-20261207`，保留 `admin/` 与旧版哈希资源防在开标签页 404；公网 `https://understandbook.top` 经 `verify-web-release.py` 逐字节校验 3 个 HTML 入口、10 条路由与 13 份静态资源（`reader-TWI1wcq0.js`、`reader-qlVOdG72.css`）全部 `passed`，付费模型调用 **0 次**。注：昨日 3.6 GiB 内存机器上无 `-j 1` 并发编译 `server` 导致卡死，后端 `thinking_coach.rs` 的 5 条上限改动留待后续低内存 `-j 1`（或本地交叉编译）随下一次后端发布合入，当前前端已完整生效去重与默认折叠。
+
+2026-12-06 **10:53 HKT** 已在 `115.190.121.150` 上线 [ADR-0199](adr/0199-explicit-thinking-coach-mode-and-bottleneck-drills.md)「显式双挡思维教练与三层死因分流训练」全量云端版本 `thinking-coach-20261206`（源码基于 `31c42129` 工作树导出 4,183 份文件并校验 SHA-256），服务 PID 由 `3401` 切至 **41507**，control schema 保持 **24** 无数据迁移。停服备份 `control.sqlite`、49 个学习库及 3 处发布配置至 `/opt/understand-book/backups/thinking-coach-20261206` 后完成切换；50 个 SQLite 数据库（49 个账号、33 份出版物、49 个学习库共 3,652 条记录）完整性校验全部 `ok`。公网 `https://understandbook.top` 经 `verify-web-release.py` 逐字节核验 10 条 HTML 入口与 13 份静态资源全部通过（保留旧版哈希静态资源防在开标签页 404），MiniLM 语义检索与四项演示能力 `ready`，未登录 401、读者 29 份／管理员 30 份书库、学习空间、后台账号／运维／模型设置及新增 `/api/workspaces/<id>/tutor/thinking-coach`（`state` 与 `readiness`）均 HTTP 200，付费模型调用 **0 次**。清理本次 Rust 编译中间产物后根分区可用 **4.5 GiB（88% 已用）**，`understand-book-multi.service`、`nginx`、`understand-book-operations.timer`、`understand-book-external.timer` 均为 `active`；本地验收回执位于 `docs/evidence/thinking-coach-release-20261206/`。另提醒 `model-rates.json` 将于 **2026-12-08 00:00 HKT** 到期需按期续接。
+
+2026-12-05 **16:57:50 HKT** 因原主站 `184.195.172.171` 失联，已在火山引擎 `115.190.121.150`（CentOS Stream 9，挂载 2 GiB `/swapfile`）完成最新异地 Restic 快照 `cf090630`（2026-11-15 14:01 HKT）的业务数据还原与当前云端版重编上线，版本 `volcengine-restore-20261205`，服务 PID **3401**，control schema **24**。50 个 SQLite 数据库（49 个账号、33 份出版物、49 个学习库）完整性校验通过；源站 `115.190.121.150:443` 直连核验首页、阅读页、后台、未登录 401、读者 29 份／管理员 30 份书库、学习任务、画板、历史对话、视频封面、MiniLM 语义检索、四项演示能力 `ready` 及 IP 个人站 `personal-site` 全部 HTTP 200，模型调用 0 次，根分区剩余 **5.1 GiB（87% 已用）**。**待用户在 Cloudflare 控制台将 `understandbook.top` 的 `A` 记录从失联的 `184.195.172.171` 改回 `115.190.121.150`（保持橙色云朵代理）后公网域名即刻恢复**；另注 `model-rates.json` 将于 **2026-12-08 00:00 HKT** 到期需及时续接，且 11 月 16–26 日原主站未传出的数据不含在 `cf090630` 快照内。本地验收回执位于 `docs/evidence/volcengine-restore-20261205/origin-verification.json`，配置切换前备份位于 `/opt/understand-book/backups/pre-cutover-20261205`。
+
 2026-11-26 **15:33:34 HKT** 在 `all-pending-20261126` 上发布《复旦统计》（`fudan-stat-calibrated`），发布 ID 为 `01a216c6-0bf1-7292-b9ce-552767424a8a`。54 个现有账号获得阅读权限，后续注册账号自动获得相同权限（普通读者书目 31 → 32，管理员 32 → 33）。维护用时 **8.549 秒**，当前服务 PID **562456**；控制库发布前备份与验收回执位于 `/opt/understand-book/acceptance/fudan-stat-20261126`。公网真实浏览器验证书目、书籍学习首页刷新、正文、153 张插图抽检、Tutor `ready`、未登录 401 及自由阅读顶栏无第二行横栏全部通过。[书籍入口](https://understandbook.top/index.html?view=learning&collection_book=fudan-stat-calibrated&collection_publication=01a216c6-0bf1-7292-b9ce-552767424a8a) · [公网回执](performance/fudan-stat-publication-20261126/public-verification.json)
 
 2026-11-26 **13:36:12 HKT**，正式网站已全量合并切到 `all-pending-20261126`，当前 PID **560164**，control schema **24**。此次更新包含移除云端自由阅读主导航下方的书名横栏（将「书籍学习首页」与「本书课程 →」收进右上角「更多阅读工具」）、讲后三图与课内表达（Teach-Back）以及 11 月 20 日以来的全部云端前后端改动，并保留 11 月 20 日两处热修。停接单 **42.276 秒**，54 个学习库共 4,263 条记录、54 个账号、35 个出版对象、4,269 条模型账本及《财富自由革命之路》54 项授权与默认授权逐行保留；公网 4 个 HTML 入口、9 份引用资源、普通读者 31 份／管理员 32 份目录、正式服务、Nginx 与两项定时器均正常，模型探针请求 0 次。清理本次构建中间产物与隔离副本后根分区可用 **6.809 GiB（8.91%）**。冷备恢复点 `/opt/understand-book/backups/all-pending-20261126`。[发布范围、验证与回退](performance/all-pending-release-20261126/README.md)
@@ -186,11 +192,11 @@
 
 ## 入口与版本
 
-- 正式入口：`https://understandbook.top/`；后台 `https://understandbook.top/admin/`；旧 `https://115.190.121.150` 保留路径以 308 跳转到域名，历史 8080 入口经旧 IP 跳转。
-- release：`/opt/understand-book/releases/operations-remediation-r2-20261109`；服务、沙箱 worker 与多人阅读器使用该版本，管理后台及已打开旧页面所需资源保留。见当前发布。
-- 服务：`understand-book-multi.service`；账户 `understand-book`；后端 `127.0.0.1:8788`。
-- 数据：`/opt/understand-book/data/production-20261031`，control schema 24；Memory 按账号加载升级至 6，未加载的旧文件保留原版本。旧资料归属账号 `reader`。
-- 环境：`/opt/understand-book/multi-reader.env`，0600；沿用旧 Provider 路由和 Key。
+- 正式入口：`https://understandbook.top/`（源站已切回火山引擎 `115.190.121.150`，需 Cloudflare `A` 记录指向 `115.190.121.150`）；后台 `https://understandbook.top/admin/`；`https://115.190.121.150/` 继续托管 `/var/www/personal-site`，其余路径 308 跳转到域名。
+- release：`/opt/understand-book/releases/volcengine-restore-20261205`；服务、沙箱 worker、多人阅读器与管理后台使用该版本。
+- 服务：`understand-book-multi.service`（PID 3401）；账户 `understand-book`；后端 `127.0.0.1:8788`；2 GiB `/swapfile` 已写入 `/etc/fstab`。
+- 数据：`/opt/understand-book/data/production-20261031`（由 Restic 快照 `cf090630` 还原），control schema 24；旧资料归属账号 `reader`。
+- 环境：`/opt/understand-book/multi-reader.env`，0600；已将制作运行时、Chromium 预览浏览器、MiniLM 与 LibreOffice 路径对齐为火山引擎 CentOS Stream 9 实际路径。
 - 初始登录资料：远端 `/opt/understand-book/multi-reader-credentials.json`，0600；本地交付另存用户私人目录。凭证不进入仓库或运行证据。
 
 查看状态与日志：

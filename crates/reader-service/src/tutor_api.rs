@@ -41,7 +41,7 @@ pub(crate) fn route(state: &mut AppState, req: Req) -> Reply {
 }
 
 pub(crate) fn dispatch(state: &mut AppState, req: Req) -> Reply {
-    if req.method == "POST" && matches!(req.url, "/tutor/ask-step" | "/tutor/grade") {
+    if req.method == "POST" && matches!(req.url, "/tutor/ask-step" | "/tutor/grade" | "/tutor/coach-step") {
         let result = serde_json::from_str(req.body).map_err(|e| memory::teaching::invalid(e.to_string()))
             .and_then(|input| crate::reading_guidance::GuidanceWork::prepare(&state.private_context(), req.url.trim_start_matches('/'), &input, req.now))
             .and_then(|work| work.execute(state.services.adapter.as_ref()).and_then(|answer| work.finish(&state.private_context(), answer, req.now)));

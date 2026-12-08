@@ -287,6 +287,7 @@ pub(crate) fn canonical_policy_text() -> String {
         crate::tutor_coach::COURSE_ACTIVITY_JSON_EXAMPLE,
         crate::tutor_coach::COURSE_COACH_JSON_EXAMPLE,
         crate::tutor_coach::presentation::INSTRUCTIONS,
+        crate::thinking_coach::THINKING_COACH_INSTRUCTIONS,
         EVIDENCE_ROUTING,
         SOURCE_DELIVERY,
         SOURCE_PRESENT_CONTRACT,
@@ -324,6 +325,12 @@ mod tests {
             let length = text.chars().count();
             assert!(length <= 400, "{material}: {length}/400 characters");
         }
+    }
+
+    #[test]
+    fn thinking_coach_prompt_budget() {
+        let length = crate::thinking_coach::THINKING_COACH_INSTRUCTIONS.chars().count();
+        assert!(length <= 5_600, "thinking coach prompt: {length}/5600 characters");
     }
 
     #[test]

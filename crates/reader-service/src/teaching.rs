@@ -14,6 +14,7 @@ mod practice;
 pub(crate) mod question;
 mod continuity;
 mod closed_book;
+pub(crate) mod thinking_coach;
 mod teach_back;
 mod reading_note;
 pub(crate) use closed_book::{invalid_decision as invalid_closed_book_decision, CLOSED_BOOK_DECISION_INVALID};
@@ -2726,6 +2727,7 @@ pub(crate) fn route(state: &PrivateBookContext<'_>, req: Req) -> Reply {
         };
         match req.url {
             "/tutor/closed-book" => closed_book::route(state,&body,req.now),
+            "/tutor/thinking-coach" => thinking_coach::route(state,&body,req.now),
             "/tutor/page-help" => page_help::record(state,&body,req.now),
             "/tutor/understanding" => {
                 if body["rebuild"] == true {

@@ -28,6 +28,8 @@
     "verify:extractor": "node --import tsx scripts/sync-extractor-contracts.ts --check && pnpm --filter @understand-book/core exec vitest run test/extractor-contract.test.ts",
     "verify:course:local": "cargo test -p reader-service --lib closed_book -- --test-threads=1 && cargo test -p server --lib closed_book -- --test-threads=1 && cargo test -p memory --lib closed_book -- --test-threads=1 && cargo test -p reader-service --lib inquiry_course_expression -- --test-threads=1",
     "verify:course:model": "node scripts/verify-course-reuse.mjs",
+    "eval:coach:test": "node --test evals/thinking-coach/core.test.mjs",
+    "verify:coach:model": "node scripts/verify-thinking-coach.mjs",
     "verify:observability-release": "node scripts/verify-observability-release.mjs"
   },
   "devDependencies": {

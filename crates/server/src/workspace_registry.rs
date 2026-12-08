@@ -539,14 +539,28 @@ impl WorkspaceRegistry {
     pub(crate) fn prepare_guidance(
         &mut self, context: &AuthorizedContext, user: &UserRuntime,
         library: &Mutex<PublishedLibrary>, id: &str, action: &str, input: &Value,
-    ) -> Result<(crate::reading_guidance::GuidanceWork, PublishedBookRef), ToolError> {
+    ) -> Result<(crate::reading_guidance::GuidanceWork, PublishedBookRef, Option<String>), ToolError> {
         let scene = self.scene(context.user_id(), id, user, library)?;
-        let scene = scene.lock().unwrap();
+        let mut scene = scene.lock().unwrap();
         let stamp = serde_json::from_value(input.clone()).map_err(|_| invalid())?;
         scene.check_attachment(&stamp)?;
+        if action == "tutor/coach-step" {
+            self.refresh_learning_scope(context.user_id(), &mut scene.workspace, true)?;
+            if let (Some(lw_id), Some(goal)) = (
+                scene.workspace.learning_workspace_id.as_deref(),
+                scene.workspace.learning_goal.as_ref(),
+            ) {
+                user.learning_store_for_workspace(Some(lw_id))?
+                    .sync_workspace_goal(goal.revision, &crate::multi_user_host::now().to_string())?;
+            }
+        }
         let work = crate::reading_guidance::GuidanceWork::prepare(&private_context(user, &scene.workspace), action, input,
             &crate::multi_user_host::now().to_string())?;
-        Ok((work, scene.workspace.publication.as_ref().ok_or_else(missing)?.reference.clone()))
+        Ok((
+            work,
+            scene.workspace.publication.as_ref().ok_or_else(missing)?.reference.clone(),
+            scene.workspace.learning_workspace_id.clone(),
+        ))
     }
 
     pub(crate) fn finish_guidance(&mut self, context: &AuthorizedContext, user: &UserRuntime,
@@ -715,7 +729,8 @@ impl WorkspaceRegistry {
             | "reader/pdf_ranges.project" | "agent/source.resolve" | "agent/source.read" | "memory/presentation.read" | "memory/presentation.observe"
             | "boards/list" | "boards/read" | "boards/conversation" | "boards/catalog" | "boards/search" | "boards/related" | "boards/source.resolve" | "boards/source.read" | "boards/presentation.read" | "boards/presentation.observe"
             | "notes/list" | "notes/read" | "notes/source.resolve" | "notes/source.read"
-            | "presentation/read" | "presentation/observe" | "presentation/feedback/read") {
+            | "presentation/read" | "presentation/observe" | "presentation/feedback/read")
+            || (action == "tutor/thinking-coach" && matches!(input["action"].as_str(), None | Some("state" | "readiness"))) {
             scene.check_attachment(&stamp)?;
         } else {
             scene.check(&stamp)?;

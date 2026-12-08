@@ -26,6 +26,7 @@ mod material;
 mod ranked_search;
 pub mod reading_support;
 pub mod teach_back;
+pub mod coach_readiness;
 pub use ranked_search::{LexicalTextIndex, RankedSearchHit, RankedSearchResult};
 
 /// Versioned normalized-search semantics. Dependency or Unicode-data upgrades must change this

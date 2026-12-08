@@ -104,6 +104,7 @@ fn parse(value: Value) -> Result<Option<Guidance>, ToolError> {
 enum GuidanceTask {
     Reading(CompletionRequest),
     Question(crate::teaching::question::QuestionWork),
+    ThinkingCoach(crate::teaching::thinking_coach::CoachWork),
 }
 
 pub struct GuidanceWork(GuidanceTask);
@@ -113,24 +114,31 @@ impl GuidanceWork {
         if action == "reader/guidance" {
             let reader = serde_json::from_value(input.clone()).map_err(|_| invalid("Invalid reading guidance request"))?;
             Ok(Self(GuidanceTask::Reading(prepare(state.book, reader)?)))
+        } else if action == "tutor/coach-step" {
+            Ok(Self(GuidanceTask::ThinkingCoach(crate::teaching::thinking_coach::CoachWork::prepare(state, input, now)?)))
         } else {
             Ok(Self(GuidanceTask::Question(crate::teaching::question::QuestionWork::prepare(state, action, input, now)?)))
         }
     }
 
     pub fn requires_finish(&self) -> bool {
-        matches!(self.0, GuidanceTask::Question(_))
+        matches!(self.0, GuidanceTask::Question(_) | GuidanceTask::ThinkingCoach(_))
     }
 
     pub fn execute(&self, adapter: &dyn ModelAdapter) -> Result<Value, ToolError> {
         match &self.0 {
             GuidanceTask::Reading(request) => Ok(json!(execute(adapter, request.clone())?)),
             GuidanceTask::Question(work) => work.execute(adapter),
+            GuidanceTask::ThinkingCoach(work) => work.execute(adapter),
         }
     }
 
     pub fn finish(&self, state: &crate::PrivateBookContext<'_>, value: Value, now: &str) -> Result<Value, ToolError> {
-        match &self.0 { GuidanceTask::Reading(_) => Ok(value), GuidanceTask::Question(work) => work.finish(state, value, now) }
+        match &self.0 {
+            GuidanceTask::Reading(_) => Ok(value),
+            GuidanceTask::Question(work) => work.finish(state, value, now),
+            GuidanceTask::ThinkingCoach(work) => work.finish(state, value, now),
+        }
     }
 }
 

@@ -99,6 +99,7 @@ export async function setup(page: Page, surface: 'markdown' | 'pdf', ready: bool
     }]};
     else if (path === '/api/tutor/state') result = tutorState;
     else if (path === '/api/tutor/closed-book') result = null;
+    else if (path === '/api/tutor/thinking-coach') result = {session:null,messages:[],readiness:{source_id:scenario.book_id,source_revision:'tc0-source',decision:{track:'quantitative_challenge',anchor_lids:['1.1'],heading:scenario.title,summary_cues:[]}},patterns:[]};
     else if (path === '/api/tutor/mutate') { mutations.push(body); tutorState.control.enabled = body.action.enabled; tutorState.control.revision++; result = tutorState; }
     else if (path === '/api/tutor/readiness') result = {status:ready?'ready':'preparing',source_id:scenario.book_id,source_revision:'tc0-source',limitations:[],
       reason:ready?'可用':'缺少 book_structure.json',blocked_stage:ready?null:'book_structure',teaching_assets:{status:'preparing',teaching_map_revision:null,limitations:[],reason:'无可选教具'}};

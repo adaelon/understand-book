@@ -76,6 +76,9 @@ import { boardDeliveryKey, mergeBoardDeliveries, type BoardLocation } from '../b
 import type { RunActivity } from "../agent-run-state";
 import ProfileMemoryPanel from "./ProfileMemoryPanel.vue";
 import SessionRecap from './SessionRecap.vue';
+import ThinkingCoachPanel from './ThinkingCoachPanel.vue';
+import type { ThinkingCoachEnvelope } from '../api';
+import { ApiError } from '../api-error';
 import { targetPublication, type RecapTarget } from '../session-recap';
 
 import { videoTime } from "../video-question";
@@ -180,6 +183,7 @@ const props = withDefaults(defineProps<{
   unquotedNotePlacementAvailable?: boolean;
   notePlacementSurface?: "markdown" | "pdf";
   noteSourceFingerprint?: string | null;
+  readingAnchorLid?: string | null;
   selectedLid: string | null;
   selectedFormula: FormulaSemantics | null;
   formulaSelected?: boolean;
@@ -883,7 +887,7 @@ const composerGuidancePurpose = computed(() => {
   return guidanceTurn.value ? 'followup' as const : null;
 });
 const composerGuidanceActive = computed(() => {
-  if (explainOrigin.value || comparisonFollowUp.value || inSocraticDialogue.value || !composerGuidancePurpose.value || activeTab.value !== 'agent'
+  if (coachModeActive.value || explainOrigin.value || comparisonFollowUp.value || inSocraticDialogue.value || !composerGuidancePurpose.value || activeTab.value !== 'agent'
     || !props.learningPurposeAvailable || props.questionInputBlocked || props.questionSendBlocked
     || props.historyLoading || props.historyError || runActive.value || workspaceVisible.value
     || mobileResponseTurn.value || targetGoal.value || questionImage.value || imageLoading.value) return false;
@@ -960,6 +964,230 @@ watch(() => [props.agentInput, activeTab.value, props.fullscreen, composeExpande
 watch(() => props.sending, sending => {
   if (sending && mobileConversation.value) { collapseAgentInput(); closeResponseEditor(); }
 });
+const coachEnvelope = ref<ThinkingCoachEnvelope | null>(null);
+const coachLoading = ref(false);
+const coachBusy = ref(false);
+const coachError = ref('');
+const coachSubmitSeq = ref(0);
+let coachLoadSeq = 0;
+let coachDraftTimer: ReturnType<typeof setTimeout> | undefined;
+
+const coachGearAvailable = computed(() =>
+  !props.musicMode && !props.videoImagesEnabled && !props.courseActive && !workspaceVisible.value && !!props.currentSourceId,
+);
+const coachModeActive = computed(() =>
+  coachGearAvailable.value && coachEnvelope.value?.session?.mode === 'coach',
+);
+const coachHasPausedTask = computed(() =>
+  !!coachEnvelope.value?.session?.can_resume && coachEnvelope.value?.session?.mode !== 'coach',
+);
+const coachAnchorLid = computed(() =>
+  props.askDraft?.lid ?? props.selectedLid ?? props.readingAnchorLid ?? undefined,
+);
+const coachAnchorLids = computed(() => {
+  const ranges = props.askDraft?.ranges;
+  if (ranges?.length) return Array.from(new Set(ranges.map(r => r.lid)));
+  return coachAnchorLid.value ? [coachAnchorLid.value] : undefined;
+});
+
+async function loadCoachState(showError = false) {
+  if (!coachGearAvailable.value || props.historyLoading || props.historyError) return;
+  const seq = ++coachLoadSeq;
+  const scope = readerKey();
+  coachLoading.value = true;
+  try {
+    const next = await api.thinkingCoach({
+      action: 'state',
+      chat_session_id: props.activeChatSessionId || undefined,
+      top_lid: coachAnchorLid.value,
+      anchor_lids: coachAnchorLids.value,
+    });
+    if (seq !== coachLoadSeq || scope !== readerKey()) return;
+    coachEnvelope.value = next;
+    if (showError) coachError.value = '';
+  } catch (err) {
+    if (seq !== coachLoadSeq || scope !== readerKey()) return;
+    if (showError || coachModeActive.value) {
+      coachError.value = err instanceof Error ? err.message : String(err);
+    }
+  } finally {
+    if (seq === coachLoadSeq) coachLoading.value = false;
+  }
+}
+
+watch(
+  () => [
+    coachGearAvailable.value,
+    props.activeChatSessionId,
+    props.currentSourceId,
+    props.noteSourceFingerprint,
+    props.historyLoading,
+    props.historyError,
+  ] as const,
+  ([available, , , , loading, err]) => {
+    if (!available) {
+      coachEnvelope.value = null;
+      coachError.value = '';
+      return;
+    }
+    if (!loading && !err) void loadCoachState(false);
+  },
+  { immediate: true },
+);
+
+watch(
+  coachAnchorLid,
+  () => {
+    const st = coachEnvelope.value?.session?.status;
+    if (
+      coachModeActive.value &&
+      !props.historyLoading &&
+      !props.historyError &&
+      (!coachEnvelope.value?.session?.task || st === 'selecting_task' || st === 'ended')
+    ) {
+      void loadCoachState(false);
+    }
+  },
+);
+
+async function runCoachControl(
+  action: 'set_mode' | 'reset_task' | 'pause' | 'resume' | 'abort' | 'submit_reflection',
+  mode?: 'answer' | 'coach',
+  choice?: import('../generated/SelfAttributionChoice').SelfAttributionChoice,
+) {
+  if (!coachGearAvailable.value || coachBusy.value) return;
+  ++coachLoadSeq;
+  clearTimeout(coachDraftTimer);
+  const scope = readerKey();
+  coachBusy.value = true;
+  coachError.value = '';
+  const send = async (rev: number) =>
+    api.thinkingCoach({
+      action,
+      mode,
+      choice,
+      chat_session_id: props.activeChatSessionId || undefined,
+      operation_id: crypto.randomUUID(),
+      revision: rev,
+      top_lid: coachAnchorLid.value,
+      anchor_lids: coachAnchorLids.value,
+    });
+  try {
+    let next: ThinkingCoachEnvelope;
+    try {
+      next = await send(coachEnvelope.value?.session?.revision ?? 0);
+    } catch (err) {
+      if (err instanceof ApiError && err.errorCode === 'THINKING_COACH_REVISION_CONFLICT') {
+        const fresh = await api.thinkingCoach({
+          action: 'state',
+          chat_session_id: props.activeChatSessionId || undefined,
+          top_lid: coachAnchorLid.value,
+          anchor_lids: coachAnchorLids.value,
+        });
+        next = await send(fresh.session?.revision ?? 0);
+      } else {
+        throw err;
+      }
+    }
+    if (scope !== readerKey()) return;
+    coachEnvelope.value = next;
+  } catch (err) {
+    if (scope !== readerKey()) return;
+    coachError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    if (scope === readerKey()) coachBusy.value = false;
+  }
+}
+
+async function switchCoachMode(mode: 'answer' | 'coach') {
+  if ((mode === 'coach') === coachModeActive.value) return;
+  await runCoachControl('set_mode', mode);
+  if (mode === 'answer') {
+    await nextTick();
+    if (!mobileViewport.value) agentInputRef.value?.focus();
+  }
+}
+
+function saveCoachDraft(draft: string) {
+  clearTimeout(coachDraftTimer);
+  coachDraftTimer = setTimeout(async () => {
+    if (!coachModeActive.value || coachBusy.value) return;
+    try {
+      const next = await api.thinkingCoach({
+        action: 'draft',
+        draft,
+        chat_session_id: props.activeChatSessionId || undefined,
+        operation_id: crypto.randomUUID(),
+        revision: coachEnvelope.value?.session?.revision ?? 0,
+        top_lid: coachAnchorLid.value,
+        anchor_lids: coachAnchorLids.value,
+      });
+      if (!coachBusy.value) coachEnvelope.value = next;
+    } catch {
+      // Best-effort draft persistence; active step submissions carry full text.
+    }
+  }, 420);
+}
+
+async function runCoachStep(
+  stepKind: 'start_book_challenge' | 'start_external_case' | 'respond' | 'explain_direct' | 'scaffold_first_step',
+  text?: string,
+) {
+  if (!coachGearAvailable.value || coachBusy.value) return;
+  ++coachLoadSeq;
+  clearTimeout(coachDraftTimer);
+  const scope = readerKey();
+  coachBusy.value = true;
+  coachError.value = '';
+  const opId = crypto.randomUUID();
+  const send = async (rev: number, op: string) =>
+    api.thinkingCoachStep({
+      step_kind: stepKind,
+      text,
+      chat_session_id: props.activeChatSessionId || undefined,
+      operation_id: op,
+      revision: rev,
+      top_lid: coachAnchorLid.value,
+      anchor_lids: coachAnchorLids.value,
+      timestamp_ms: Date.now(),
+    });
+  try {
+    let next: ThinkingCoachEnvelope;
+    try {
+      next = await send(coachEnvelope.value?.session?.revision ?? 0, opId);
+    } catch (err) {
+      if (err instanceof ApiError && err.errorCode === 'THINKING_COACH_REVISION_CONFLICT') {
+        const fresh = await api.thinkingCoach({
+          action: 'state',
+          chat_session_id: props.activeChatSessionId || undefined,
+          top_lid: coachAnchorLid.value,
+          anchor_lids: coachAnchorLids.value,
+        });
+        next = await send(fresh.session?.revision ?? 0, crypto.randomUUID());
+      } else {
+        throw err;
+      }
+    }
+    if (scope !== readerKey()) return;
+    coachEnvelope.value = next;
+    coachSubmitSeq.value++;
+  } catch (err) {
+    if (scope !== readerKey()) return;
+    coachError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    if (scope === readerKey()) coachBusy.value = false;
+  }
+}
+
+async function coachExplainBack() {
+  await switchCoachMode('answer');
+  if (latestAnswerTurn.value?.turnId && canExplainBack.value) {
+    explainFromAnswer(latestAnswerTurn.value);
+  }
+}
+
+onBeforeUnmount(() => clearTimeout(coachDraftTimer));
+
 const tabs: { id: ContextTab; label: string }[] = [
   { id: "agent", label: uiText('问答') },
   { id: "profile", label: uiText('画像') },
@@ -1823,12 +2051,70 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
         @add-to-board="receipt => emit('add-to-board', { kind: 'presentation', session_id: receipt.session_id, turn_id: receipt.turn_id, reference: receipt.reference, receipt })"
         @source="(id, anchor) => openAgentSources({ turnId: recapPresentation!.turnId }, [id], { currentTarget: anchor }, true)"
         @expand="selectPresentation(recapPresentation.turnId, recapPresentation.reference, $event)" />
+      <ThinkingCoachPanel
+        v-if="coachModeActive"
+        :envelope="coachEnvelope"
+        :loading="coachLoading"
+        :busy="coachBusy"
+        :error="coachError"
+        :submit-seq="coachSubmitSeq"
+        :active-chat-session-id="props.activeChatSessionId"
+        :can-explain-back="canExplainBack"
+        :render-markdown="props.renderMarkdown"
+        @start-book="runCoachStep('start_book_challenge')"
+        @start-external="runCoachStep('start_external_case', $event)"
+        @respond="runCoachStep('respond', $event)"
+        @explain-direct="runCoachStep('explain_direct', $event)"
+        @scaffold-first="runCoachStep('scaffold_first_step', $event)"
+        @submit-reflection="runCoachControl('submit_reflection', undefined, $event)"
+        @resume="runCoachControl('resume')"
+        @pause="runCoachControl('pause')"
+        @abort="runCoachControl('abort')"
+        @reset-task="runCoachControl('reset_task')"
+        @switch-answer="switchCoachMode('answer')"
+        @draft="saveCoachDraft"
+        @retry="loadCoachState(true)"
+        @goto="emit('goto', $event)"
+        @open-voice-settings="emit('open-voice-settings')"
+        @configure-model="emit('configure-model')"
+        @explain-back="coachExplainBack"
+      >
+        <template #gear-switch>
+          <div v-if="coachGearAvailable" class="reading-gear-switch" role="tablist" :aria-label="uiText('回答与教练挡位')">
+            <button
+              type="button"
+              role="tab"
+              class="reading-gear-btn"
+              :class="{ active: !coachModeActive }"
+              data-reading-gear="answer"
+              :aria-selected="!coachModeActive"
+              :disabled="coachBusy"
+              @click="switchCoachMode('answer')"
+            >
+              {{ uiText('答疑') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="reading-gear-btn"
+              :class="{ active: coachModeActive }"
+              data-reading-gear="coach"
+              :aria-selected="coachModeActive"
+              :disabled="coachBusy"
+              @click="switchCoachMode('coach')"
+            >
+              <span>{{ uiText('教练') }}</span>
+              <small v-if="coachHasPausedTask" class="gear-resume-badge" :title="uiText('有未结的实战任务可恢复')">{{ uiText('未结') }}</small>
+            </button>
+          </div>
+        </template>
+      </ThinkingCoachPanel>
+      <div v-show="!coachModeActive" ref="transcriptRef" class="transcript" @scroll="trackTranscriptScroll" @keydown="activateFollowUpMark">
       <div v-if="followUpAllowed && activeBranch?.origin" class="follow-up-origin">
         <button v-if="canReturnToParent" type="button" :disabled="followUpBusy" @click="emit('follow-up-parent')"><ChevronLeft :size="15" aria-hidden="true" />{{ uiText('回到原回答') }}</button>
         <small v-else>{{ uiText('原回答已不可用') }}</small>
         <span :title="activeBranch.origin.anchor.excerpt">{{ uiText('来自「{0}」',[activeBranch.origin.anchor.excerpt]) }}</span>
       </div>
-      <div ref="transcriptRef" class="transcript" @scroll="trackTranscriptScroll" @keydown="activateFollowUpMark">
       <slot name="course-feedback" />
         <p v-if="props.historyLoading" role="status">{{ musicMode ? uiText('正在恢复对话，可以先听音乐或查看乐谱。') : uiText('正在恢复对话，可以先阅读正文。') }}</p>
         <div v-else-if="props.historyError" role="alert">
@@ -2075,8 +2361,8 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
         <div ref="transcriptLearningHost" />
       </div>
 
-      <MusicExamplePiano v-if="musicMode" @source="pianoSource" />
-      <div v-show="previewingTray" class="follow-up-tray" data-follow-up-host="tray">
+      <MusicExamplePiano v-if="musicMode && !coachModeActive" @source="pianoSource" />
+      <div v-show="!coachModeActive && previewingTray" class="follow-up-tray" data-follow-up-host="tray">
         <Teleport :to="followUpTarget || 'body'" :disabled="!followUpTarget">
           <FollowUpPathPanel v-if="hasPaths && (wideConversation || followUpOpen)" ref="followUpPanel" :layout="followUpLayout" :nodes="pathNodes"
             :selected="selectedPath" :current="activeChatSessionId" :drafts="visibleDrafts" :busy="followUpBusy || historyLoading"
@@ -2085,7 +2371,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
             @update-question="editFollowUpQuestion" @retry="emit('follow-up-load')" />
         </Teleport>
       </div>
-      <div v-show="!previewingTray" class="agent-input" data-tour="reader-input" :class="{ composing: composeExpanded, 'mobile-composing': mobileConversation && mobileComposerVisible, 'mobile-answering': mobileConversation && !!mobileResponseTurn }">
+      <div v-show="!coachModeActive && !previewingTray" class="agent-input" data-tour="reader-input" :class="{ composing: composeExpanded, 'mobile-composing': mobileConversation && mobileComposerVisible, 'mobile-answering': mobileConversation && !!mobileResponseTurn }">
         <button v-if="hasPaths && !wideConversation && !mobileResponseTurn" ref="followUpToggle" type="button" class="follow-up-toggle"
           :aria-label="uiText('追问路径')" :aria-expanded="followUpOpen" @click="openFollowUpPath(selectedPath,followUpToggle ?? null)">
           <GitFork :size="14" aria-hidden="true" />{{ uiText('追问路径') }}<small>{{ activeBranch?.origin?.anchor.excerpt || uiText('原问题') }}</small><ChevronUp :size="14" aria-hidden="true" />
@@ -2096,7 +2382,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
         <slot v-if="useLearningSheet" name="practice-offer" />
         <div v-show="mobileConversation && !!mobileResponseTurn" class="mobile-response-toolbar"><div ref="responseEditingHost" /><button type="button" class="mobile-editor-close" :aria-label="uiText('收起作答')" @click="closeResponseEditor"><X :size="18" aria-hidden="true" /></button></div>
         <Teleport :to="learningDockTarget || 'body'" :disabled="!learningDockTarget">
-        <div v-if="comparisonPracticeOrigin" class="learning-dock has-practice-actions" role="group" :aria-label="uiText('当前回答的学习操作')">
+        <div v-if="!coachModeActive && comparisonPracticeOrigin" class="learning-dock has-practice-actions" role="group" :aria-label="uiText('当前回答的学习操作')">
           <div class="answer-practice-actions">
             <button type="button" class="learning-closed-book" :disabled="learningActionBlocked || !closedBookReady || !comparisonPracticeReady"
               aria-describedby="answer-practice-explanation" @click="emit('closed-book-answer', comparisonPracticeOrigin)">{{ uiText('练到会') }}</button>
@@ -2104,7 +2390,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
             <p id="answer-practice-explanation" class="learning-practice-note">{{ uiText('「练到会」会收起资料，按你的回答追问或补讲，可随时暂停。') }}</p>
           </div>
         </div>
-        <div v-else-if="latestAnswerTurn && !workspaceVisible && !historyLoading && !historyError" v-show="!mobileConversation || !mobileResponseTurn" class="learning-dock" :class="{ 'has-practice-actions': showAnswerPractice }" role="group" :aria-label="uiText('当前回答的学习操作')">
+        <div v-else-if="!coachModeActive && latestAnswerTurn && !workspaceVisible && !historyLoading && !historyError" v-show="!mobileConversation || !mobileResponseTurn" class="learning-dock" :class="{ 'has-practice-actions': showAnswerPractice }" role="group" :aria-label="uiText('当前回答的学习操作')">
           <div class="learning-dock-copy"><span>{{ musicMode ? uiText('听到这里') : uiText('读到这里') }}</span><p>{{ responseTurns.has(latestAnswerTurn.turnId!) ? uiText('试着把理解变成自己的话') : uiText('有疑问，随时停下来聊一聊') }}</p></div>
           <div v-if="showAnswerPractice" class="answer-practice-actions">
             <button v-if="canExplainBack" type="button" class="learning-explain" :disabled="explainBackBlocked" @click="explainFromAnswer(latestAnswerTurn)">{{ uiText('我来解释一下') }}</button>
@@ -2165,6 +2451,33 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
         />
         <InputSuggestionHint v-if="composerSuggestionVisible" id="reading-input-suggestion" class="reading-input-suggestion" @accept="acceptComposerSuggestion" />
         <div class="composer-controls">
+        <div v-if="coachGearAvailable && !coachModeActive && !explainOrigin" class="reading-gear-switch" role="tablist" :aria-label="uiText('回答与教练挡位')">
+          <button
+            type="button"
+            role="tab"
+            class="reading-gear-btn"
+            :class="{ active: !coachModeActive }"
+            data-reading-gear="answer"
+            :aria-selected="!coachModeActive"
+            :disabled="coachBusy"
+            @click="switchCoachMode('answer')"
+          >
+            {{ uiText('答疑') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="reading-gear-btn"
+            :class="{ active: coachModeActive }"
+            data-reading-gear="coach"
+            :aria-selected="coachModeActive"
+            :disabled="coachBusy"
+            @click="switchCoachMode('coach')"
+          >
+            <span>{{ uiText('教练') }}</span>
+            <small v-if="coachHasPausedTask" class="gear-resume-badge" :title="uiText('有未结的实战任务可恢复')">{{ uiText('未结') }}</small>
+          </button>
+        </div>
         <VoiceInput class="composer-voice" :scope="props.activeChatSessionId ?? ''" :disabled="activeTab !== 'agent' || props.companionVisible === false || (mobileConversation && !mobileComposerVisible) || props.questionInputBlocked || sending || canStop || stopping || historyLoading || !!historyError" @insert="insertVoice" @active="voiceActive = $event" @open-settings="emit('open-voice-settings')" />
         <div v-if="useLearningSheet && workspaceVisible" class="workspace-compose-actions">
           <button v-if="workspaceVisible" type="button" class="workspace-binding" :aria-pressed="sceneBound" :aria-label="noteFollowUp ? uiText('附上记录时的演示状态') : uiText('附上当前演示状态')" :title="sceneBound ? uiText('不附演示状态') : uiText('附上当前演示')" @click="sceneBound = !sceneBound">
@@ -2483,7 +2796,9 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
 .compact-conversation .agent-compose-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 4px 6px; gap: 2px 6px; }
 .compact-conversation .agent-compose-row textarea { grid-column: 1 / -1; }
 .compact-conversation .agent-compose-row > .send-agent, .compact-conversation .agent-compose-row > .stop-agent { grid-column: 2; min-width: 0; padding-inline: 12px; }
-.compact-conversation .composer-controls { grid-column: 1; }
+.compact-conversation .composer-controls { grid-column: 1; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.compact-conversation .composer-controls::-webkit-scrollbar { display: none; }
+.compact-conversation .composer-controls > * { flex: 0 0 auto; }
 .workspace-compose-actions { display: flex; align-items: center; gap: 2px; grid-column: 2; }
 .workspace-binding { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--steel); font: inherit; font-size: .73rem; }
 .workspace-binding[aria-pressed="true"] { color: var(--brand-green-deep); }
@@ -3550,14 +3865,15 @@ button.quiet:hover:not(:disabled) { background: var(--surface-soft); color: var(
 .highlight-card {
   background: #fffdf0;
 }
-.mobile-conversation-header { display: flex; flex-wrap: wrap; align-items: center; width: 100%; min-width: 0; gap: 0 4px; }
-.mobile-back, .mobile-editor-close { display: grid; place-items: center; flex: 0 0 44px; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 12px; background: transparent; color: var(--steel); }
-.mobile-learning-title { display: flex; flex: 1 0 9rem; flex-direction: column; justify-content: center; gap: 3px; min-width: 0; min-height: 52px; padding: 4px 0; border: 0; background: transparent; color: var(--ink); text-align: left; }
-.mobile-learning-title > span { display: flex; align-items: center; gap: 7px; font-size: .92rem; font-weight: 600; }
-.mobile-learning-title small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--steel); font-size: .68rem; font-weight: 400; }
+.mobile-conversation-header { display: flex; flex-wrap: nowrap; align-items: center; width: 100%; min-width: 0; gap: 2px; }
+.mobile-back, .mobile-editor-close { display: grid; place-items: center; flex: 0 0 38px; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--steel); }
+.mobile-learning-title { display: flex; flex: 1 1 0; flex-direction: column; justify-content: center; gap: 3px; min-width: 0; min-height: 44px; padding: 3px 0; border: 0; background: transparent; color: var(--ink); text-align: left; overflow: hidden; }
+.mobile-learning-title > span { display: flex; align-items: center; gap: 5px; font-size: .88rem; line-height: 1.2; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mobile-learning-title small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--steel); font-size: .66rem; line-height: 1.25; font-weight: 400; }
 .mobile-learning-title small.attention { color: var(--brand-green-deep); }
-.mobile-records { flex: 0 0 auto; max-width: 100%; margin-inline-start: auto; }
-.mobile-records :deep(button) { min-height: 44px; padding: 6px 10px; border: 0; background: transparent; color: var(--brand-green-deep); font-size: .74rem; white-space: nowrap; }
+.mobile-records { flex: 0 0 auto; max-width: 50%; margin-inline-start: auto; overflow-x: auto; scrollbar-width: none; }
+.mobile-records::-webkit-scrollbar { display: none; }
+.mobile-records :deep(button) { min-height: 36px; padding: 4px 7px; border: 0; background: transparent; color: var(--brand-green-deep); font-size: .73rem; white-space: nowrap; }
 .mobile-tool-section { padding: 16px 0; border-top: 1px solid var(--line); }
 .mobile-tool-section > p { margin: 0 0 10px; color: var(--steel); font-size: .73rem; }
 .mobile-tool-section .chat-secondary-actions { position: static; width: 100%; max-height: none; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
@@ -3570,7 +3886,7 @@ button.quiet:hover:not(:disabled) { background: var(--surface-soft); color: var(
 .mobile-response-toolbar :deep(button) { min-height: 44px; padding-inline: 12px; }
 .mobile-response-toolbar :deep(.primary) { flex: 1; }
 @media (max-width: 1023px) {
-  .right-rail.conversation-mobile .agent-head { padding: 0 4px; min-height: 56px; }
+  .right-rail.conversation-mobile .agent-head { padding: 0 4px; min-height: 46px; }
   .right-rail.conversation-mobile .context-tabs { display: none; }
   .right-rail.conversation-mobile .transcript { padding: 18px 16px 24px; }
   .right-rail.conversation-mobile .agent-input { padding: 8px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); gap: 0; }
@@ -3607,7 +3923,7 @@ button.quiet:hover:not(:disabled) { background: var(--surface-soft); color: var(
   box-shadow:0 -3px 14px color-mix(in srgb,var(--ink) 5%,transparent);
 }
 [data-follow-up-host="side"]:not(:empty) { margin-bottom:14px; }
-.follow-up-origin { flex:none; display:flex; align-items:center; gap:10px; padding:3px 14px; min-width:0; border-bottom:1px solid var(--hairline-soft); color:var(--steel); font-size:.78rem; }
+.follow-up-origin { flex:none; display:flex; align-items:center; gap:10px; margin:0 0 10px; padding:2px 0 6px; min-width:0; border-bottom:1px solid var(--hairline-soft); color:var(--steel); font-size:.78rem; }
 .follow-up-origin button,.follow-up-toggle { display:flex; align-items:center; gap:4px; border:0; background:transparent; font:inherit; color:var(--brand-accent-deep); cursor:pointer; }
 .follow-up-origin button { flex:none; min-height:32px; padding:0; }
 .follow-up-origin span,.follow-up-toggle small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -3621,7 +3937,65 @@ button.quiet:hover:not(:disabled) { background: var(--surface-soft); color: var(
 }
 .ans-text :deep(mark[data-follow-up-id]:is(:hover,:focus-visible)) { background:var(--brand-accent-soft); }
 .answer-popover { flex-wrap:wrap; }
+.reading-gear-switch {
+  flex: 0 0 auto;
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, auto));
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  min-width: 0;
+}
+.reading-gear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--steel);
+  font: 600 12px/1.25 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reading-gear-btn.active[data-reading-gear="answer"] {
+  background: var(--brand-green-deep);
+  color: #fff;
+}
+.reading-gear-btn.active[data-reading-gear="coach"] {
+  background: var(--brand-accent-deep, #8a480d);
+  color: #fff;
+}
+.reading-gear-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.gear-resume-badge {
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand-accent) 18%, var(--canvas));
+  color: var(--brand-accent-deep, #7c3f09);
+  font: 650 10px/1.2 var(--sans);
+}
+.reading-gear-btn.active .gear-resume-badge {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+@container reading-assistant (max-width: 345px) {
+  .reading-gear-btn {
+    padding: 2px 7px;
+    font-size: 11.5px;
+  }
+}
 @media(max-width:1023px) {
-  .follow-up-toggle,.follow-up-origin button { min-height:44px; }
+  .follow-up-toggle,.follow-up-origin button { min-height:40px; }
+  .reading-gear-btn { min-height: 28px; }
+  .composer-controls { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 4px 6px; }
+  .composer-controls::-webkit-scrollbar { display: none; }
+  .composer-controls > * { flex: 0 0 auto; }
 }
 </style>
