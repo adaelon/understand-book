@@ -1,6 +1,6 @@
 # ADR-0146 可搬迁构建工作区与书籍增量更新
 
-状态：已接受设计，2026-09-29；2026-10-01 已实现 U1–U2 搬迁续建，U3–U11 待实施。验证见 [U1–U2 记录](https://github.com/adaelon/understand-book/blob/625b4405af3b011e87d4eb256f819c8075f88613/docs/performance/workspace-u1-u2-20261001.md)。
+状态：已接受设计，2026-09-29；2026-10-01 已实现 U1–U2 搬迁续建。2026-12-08 修订：标准技术书（`argument-book`）构建侧的复用来源、已归并图谱剥离与结构增量传播（原 U3–U8 范围）由 [ADR-0201](0201-published-release-seeded-incremental-argument-book-updates.md) 及[已发布书包增量切片方案](../切片方案-已发布书包驱动的增量预构建.md)承接实施；本文 §1 版本边界与 §5–§6 私人阅读记录、教学对象跨版延续原则继续有效。U1–U2 验证见 [U1–U2 记录](https://github.com/adaelon/understand-book/blob/625b4405af3b011e87d4eb256f819c8075f88613/docs/performance/workspace-u1-u2-20261001.md)。
 
 承接 ADR-0019 的独立新版基座和 ADR-0020 的历史引用保留；本决策替换其变更检测、复用判定与受影响范围的具体方案。实施见[书籍增量更新切片方案](../切片方案-工作区搬迁与书籍增量更新.md)。
 

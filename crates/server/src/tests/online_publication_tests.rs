@@ -82,6 +82,72 @@ fn online_publication_schema13_upgrade_preserves_existing_catalog() {
     assert_eq!(library.list("A").unwrap().len(), 1);
 }
 
+#[test]
+fn published_library_rejects_same_book_id_content_change_and_retains_incremental_migration_files_under_new_book_id() {
+    let root = tempfile::tempdir().unwrap();
+    let v1_dir = tempfile::tempdir().unwrap();
+    material(v1_dir.path(), "spaces-llm", b"image");
+    let writer = ServiceWriter::acquire(root.path()).unwrap();
+    let mut control = ControlStore::open(writer.clone()).unwrap();
+    control.create_user("A").unwrap();
+    let mut library = PublishedLibrary::new(control);
+
+    let v1 = library
+        .publish_online(&PublicationRequest {
+            operation_id: "publish-v1".into(),
+            input_directory: v1_dir.path().to_owned(),
+            grant_users: vec!["A".into()],
+        })
+        .unwrap();
+    assert_eq!(v1.reference.book_id, "spaces-llm");
+
+    // Mutating source.txt under the SAME book_id must be rejected with BOOK_CONTENT_CHANGED
+    let same_id_changed = tempfile::tempdir().unwrap();
+    material(same_id_changed.path(), "spaces-llm", b"image");
+    std::fs::write(same_id_changed.path().join("source.txt"), "Y".repeat(100) + "新版").unwrap();
+    let err = library
+        .publish_online(&PublicationRequest {
+            operation_id: "publish-v1-mutated".into(),
+            input_directory: same_id_changed.path().to_owned(),
+            grant_users: vec!["A".into()],
+        })
+        .unwrap_err();
+    assert_eq!(err.error_code, "BOOK_CONTENT_CHANGED");
+
+    // Publishing under a NEW book_id with lid_migration_map.json and incremental_provenance.json retains both files
+    let v2_dir = tempfile::tempdir().unwrap();
+    material(v2_dir.path(), "spaces-llm-20261208", b"image");
+    std::fs::write(v2_dir.path().join("source.txt"), "Y".repeat(100) + "新版").unwrap();
+    let migration_json = json!({
+        "version": "lid_migration_map.v1",
+        "previous_book_id": "spaces-llm",
+        "current_book_id": "spaces-llm-20261208",
+    });
+    let provenance_json = json!({
+        "version": "incremental_provenance.v1",
+        "book_id": "spaces-llm-20261208",
+    });
+    std::fs::write(v2_dir.path().join("lid_migration_map.json"), serde_json::to_vec(&migration_json).unwrap()).unwrap();
+    std::fs::write(v2_dir.path().join("incremental_provenance.json"), serde_json::to_vec(&provenance_json).unwrap()).unwrap();
+
+    let v2 = library
+        .publish_online(&PublicationRequest {
+            operation_id: "publish-v2".into(),
+            input_directory: v2_dir.path().to_owned(),
+            grant_users: vec!["A".into()],
+        })
+        .unwrap();
+    assert_eq!(v2.reference.book_id, "spaces-llm-20261208");
+    assert!(v2.files.contains_key("lid_migration_map.json"));
+    assert!(v2.files.contains_key("incremental_provenance.json"));
+
+    let loaded_v2 = library.load("A", &v2.reference).unwrap();
+    assert!(loaded_v2.directory().join("lid_migration_map.json").is_file());
+    assert!(loaded_v2.directory().join("incremental_provenance.json").is_file());
+    // Old edition remains intact and independently readable
+    assert!(library.load("A", &v1.reference).is_ok());
+}
+
 #[cfg(unix)]
 #[test]
 fn online_publication_socket_keeps_http_readable_during_import_and_replays_after_restart() {

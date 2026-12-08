@@ -50,6 +50,8 @@ const OPTIONAL: &[&str] = &[
     "profile_sidecar.json",
     "paper_reading_guide.json",
     "pdf_selection_map/manifest.json",
+    "lid_migration_map.json",
+    "incremental_provenance.json",
 ];
 
 fn dependencies(input: &Path, stage: &Path) -> Result<(), ToolError> {

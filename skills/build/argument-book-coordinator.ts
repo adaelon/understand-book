@@ -5,15 +5,30 @@ import { estimateTokens } from "../../packages/core/src/window";
 import { planArgumentBook, renderArgumentPacket, type ArgumentBookPacket } from "../../packages/core/src/argument-book-packets";
 import { validateArgumentCandidates, type AcceptedArgumentCandidate } from "../../packages/core/src/argument-book-candidates";
 import { planArgumentBoundaries, renderArgumentBoundaries, validateArgumentBoundaries, type ArgumentBoundaryPacket } from "../../packages/core/src/argument-book-boundaries";
+import { diffArgumentBookSources, type LidMigrationMapV1 } from "../../packages/core/src/argument-book-diff";
+import {
+  loadPreviousPublishedRelease,
+  seedIncrementalBoundaries,
+  seedIncrementalLocalTargets,
+  type LoadedPublishedRelease,
+  type ReusedPass1WindowMeta,
+} from "../../packages/core/src/argument-book-incremental";
 import { loadBookSource } from "../../packages/core/src/book-source";
 import type { Pass1Output } from "../../packages/core/src/merge";
 import { prepareArgumentBookSource, materializeArgumentBook, publishArgumentBook } from "../../packages/core/src/argument-book-publication";
-import { nextArgumentBookStructure, acceptArgumentBookStructure, type ArgumentBookStructureTask } from "../../packages/core/src/argument-book-structure";
+import {
+  nextArgumentBookStructure,
+  acceptArgumentBookStructure,
+  seedArgumentBookStructureFromRelease,
+  splitArgumentBookStructureTask,
+  type ArgumentBookStructureTask,
+} from "../../packages/core/src/argument-book-structure";
 import { AUTOMATIC_BUILD_WORKER_CONTEXT_BYTE_LIMIT, AUTOMATIC_BUILD_WORKER_NEXT_ASSIGNMENT_RESERVE } from "../../packages/core/src/automatic-build-worker";
 import { argumentBookHandoffPath } from "./argument-book-worker-client";
 import type { ArgumentBookWorkerQueue, ArgumentExecutorPacket } from "./argument-book-executor";
 
 export const DEFAULT_UNOPENED_WORKER_TIMEOUT_MS = 3 * 60_000;
+export const DEFAULT_WAVE_WAIT_TIMEOUT_MS = 20_000;
 
 export interface ArgumentBookStartOptions {
   sourcePath: string;
@@ -24,8 +39,10 @@ export interface ArgumentBookStartOptions {
   availableSlots: number;
   budget?: { maxGenerations?: number; maxEstimatedTokens?: number; maxWallMs?: number };
   planId?: string;
+  fromReleaseDir?: string;
   resumedFrom?: string;
   unopenedWorkerTimeoutMs?: number;
+  waveWaitTimeoutMs?: number;
 }
 export interface ArgumentBookRunConfig extends ArgumentBookStartOptions {
   runId: string;
@@ -59,7 +76,18 @@ export class ArgumentBookCoordinator {
   private readonly accepted = new Map<string, AcceptedArgumentCandidate>();
   private readonly acceptedBoundaryIds = new Set<string>();
   private readonly preloadedBoundaries = new Map<string, Pass1Output["edges"]>();
+  private readonly boundaryEdgesByPair = new Map<string, Pass1Output["edges"]>();
   private readonly boundaryEdges: Pass1Output["edges"] = [];
+  private readonly previousRelease?: LoadedPublishedRelease;
+  private migrationMap?: LidMigrationMapV1;
+  private oldPlan?: ReturnType<typeof planArgumentBook>;
+  private reusedWindowByNewId?: Map<number, ReusedPass1WindowMeta>;
+  private reusedTargets = 0;
+  private reusedBoundaries = 0;
+  private reusedStructureUnits = 0;
+  private reusedStructureSlices = 0;
+  private readonly reuseFallbackCounts: Record<string, number> = {};
+  private structureSeeded = false;
   private boundariesPlanned = false;
   private totalBoundaries = 0;
   private acceptedBoundaries = 0;
@@ -84,7 +112,14 @@ export class ArgumentBookCoordinator {
   private contextRotations = 0;
   private structures = 0;
   private availableStructures = 0;
+  private currentWaveFinal = false;
   private readonly unopenedWorkerTimeoutMs: number;
+  private readonly waveWaitTimeoutMs: number;
+  private readonly waiters: Array<{
+    ref: string;
+    timer: ReturnType<typeof setTimeout>;
+    resolve: (claim: Awaited<ReturnType<ArgumentBookWorkerQueue["claim"]>>) => void;
+  }> = [];
 
   constructor(readonly config: ArgumentBookRunConfig) {
     const { sourcePath, bookId, runRoot } = config;
@@ -92,7 +127,17 @@ export class ArgumentBookCoordinator {
       config.unopenedWorkerTimeoutMs !== undefined && Number.isFinite(config.unopenedWorkerTimeoutMs) && config.unopenedWorkerTimeoutMs > 0
         ? config.unopenedWorkerTimeoutMs
         : DEFAULT_UNOPENED_WORKER_TIMEOUT_MS;
+    this.waveWaitTimeoutMs =
+      config.waveWaitTimeoutMs !== undefined && Number.isFinite(config.waveWaitTimeoutMs) && config.waveWaitTimeoutMs > 0
+        ? config.waveWaitTimeoutMs
+        : DEFAULT_WAVE_WAIT_TIMEOUT_MS;
     this.ctx = { workspaceDir: path.join(runRoot, "work", ".understand-book", bookId), sourcePath, bookId };
+    if (config.fromReleaseDir) {
+      this.previousRelease = loadPreviousPublishedRelease(config.fromReleaseDir);
+      if (this.previousRelease.bookId === bookId) {
+        throw new Error(`Incremental build requires a new bookId distinct from previous release "${bookId}"`);
+      }
+    }
     const materializedBase = path.join(this.ctx.workspaceDir, "base.json");
     if (existsSync(materializedBase)) {
       const snapshotFile = path.join(this.ctx.workspaceDir, /\.epub$/i.test(sourcePath) ? "source.epub" : "source.txt");
@@ -100,6 +145,14 @@ export class ArgumentBookCoordinator {
       this.byLid = new Map(this.book.lidNodes.map(node => [node.lid, node]));
       this.plan = planArgumentBook(this.book);
       this.total = this.plan.packets.reduce((n, packet) => n + packet.targets.length, 0);
+      if (this.previousRelease) {
+        this.migrationMap = diffArgumentBookSources({
+          previousBookId: this.previousRelease.bookId,
+          currentBookId: bookId,
+          oldBook: { source: this.previousRelease.source, lidNodes: this.previousRelease.base.lid_nodes },
+          newBook: this.book,
+        });
+      }
       for (const packet of this.plan.packets) {
         for (const target of packet.targets) {
           this.accepted.set(target.id, { id: target.id, kind: "pass1", candidate: { nodes: [], edges: [] } });
@@ -116,6 +169,22 @@ export class ArgumentBookCoordinator {
     this.byLid = new Map(this.book.lidNodes.map(node => [node.lid, node]));
     this.plan = planArgumentBook(this.book);
     this.total = this.plan.packets.reduce((n, packet) => n + packet.targets.length, 0);
+    if (this.previousRelease) {
+      const seededLocal = seedIncrementalLocalTargets({
+        previousRelease: this.previousRelease,
+        newBookId: bookId,
+        newBook: this.book,
+        newPlan: this.plan,
+      });
+      this.migrationMap = seededLocal.migrationMap;
+      this.oldPlan = seededLocal.oldPlan;
+      this.reusedWindowByNewId = seededLocal.reusedWindowByNewId;
+      this.mergeFallbacks(seededLocal.reuseFallbackCounts);
+      for (const [id, item] of seededLocal.accepted) {
+        this.accepted.set(id, item);
+      }
+      this.reusedTargets = seededLocal.accepted.size;
+    }
     this.loadLocalCheckpoint();
     this.loadBoundaryCheckpoint();
     const remainingPackets: Job[] = [];
@@ -161,11 +230,21 @@ export class ArgumentBookCoordinator {
     }
   }
 
+  private mergeFallbacks(counts: Record<string, number>) {
+    for (const [reason, count] of Object.entries(counts)) {
+      if (count > 0) this.reuseFallbackCounts[reason] = (this.reuseFallbackCounts[reason] ?? 0) + count;
+    }
+  }
+
   status(spawn: { opaque_handoff_ref: string }[] = []) {
     return { state: this.state, runRoot: this.config.runRoot, stage: this.stage, spawn,
       progress: { accepted: this.accepted.size, total: this.total, plannedPackets: this.plan.packets.length,
+        reusedTargets: this.reusedTargets, generatedTargets: Math.max(0, this.accepted.size - this.reusedTargets),
         boundaryAccepted: this.acceptedBoundaries, boundaryTotal: this.totalBoundaries,
+        reusedBoundaries: this.reusedBoundaries,
         structureAccepted: this.structures, structureIssued: this.availableStructures,
+        reusedStructureUnits: this.reusedStructureUnits, reusedStructureSlices: this.reusedStructureSlices,
+        reuseFallbackCounts: { ...this.reuseFallbackCounts },
         activeWorkers: this.state === "running" ? this.active : 0, handoffsIssued: this.workers.size, workerStarts: this.openedWorkers,
         contextRotations: this.contextRotations, inFlight: this.state === "running" ? this.inflight : 0, peakInFlight: this.peakInFlight, queued: this.jobs.length,
         packetDispatches: this.scopedDispatches, retryDispatches: this.retries, candidateSubmissions: this.submitted,
@@ -177,9 +256,9 @@ export class ArgumentBookCoordinator {
   }
 
   fail(reason: string) {
-    if (this.state === "running") { this.state = "failed"; this.error = reason; }
+    if (this.state === "running") { this.state = "failed"; this.error = reason; this.notifyWaiters(); }
   }
-  cancel() { if (this.state === "running") this.state = "cancelled"; return this.status(); }
+  cancel() { if (this.state === "running") { this.state = "cancelled"; this.notifyWaiters(); } return this.status(); }
   checkWallBudget() {
     const max = this.config.budget?.maxWallMs;
     if (max !== undefined && Date.now() - this.config.startedAt >= max) this.fail("Wall-clock budget exhausted");
@@ -212,12 +291,14 @@ export class ArgumentBookCoordinator {
         this.release(worker);
         this.retry(job, "Executor ended before submitting its candidate", jobIds(job), "executor_ended");
       }
+      if (this.state === "running" && !this.jobs.length && !this.inflight) this.advance();
     }
+    this.notifyWaiters();
     const spawn = [];
-    const idle = this.active - this.inflight;
+    const idle = Math.max(0, this.active - this.inflight);
     const count = Math.min(slots, this.config.maxParallel - this.active, this.jobs.length - idle);
     for (let i = 0; this.state === "running" && i < count; i++) {
-      const ref = "abhandoff1_" + randomBytes(32).toString("hex");
+      const ref = "abhandoff1_" + randomBytes(6).toString("hex");
       const locator = argumentBookHandoffPath(this.config.registryRoot, ref);
       mkdirSync(path.dirname(locator), { recursive: true });
       writeFileSync(locator, JSON.stringify({ runRoot: this.config.runRoot, runId: this.config.runId, port: this.port }), { flag: "wx" });
@@ -226,6 +307,74 @@ export class ArgumentBookCoordinator {
       spawn.push({ opaque_handoff_ref: ref });
     }
     return this.status(spawn);
+  }
+
+  flushWaiters() {
+    while (this.waiters.length) {
+      const waiter = this.waiters.shift()!;
+      clearTimeout(waiter.timer);
+      try { waiter.resolve(this.claim(waiter.ref)); }
+      catch { waiter.resolve({ kind: "done", status: "interrupted" }); }
+    }
+  }
+
+  private notifyWaiters() {
+    if (!this.waiters.length) return;
+    const remaining: typeof this.waiters = [];
+    while (this.waiters.length) {
+      const waiter = this.waiters.shift()!;
+      const worker = this.workers.get(waiter.ref);
+      const canStayParked =
+        this.state === "running" &&
+        Boolean(worker?.active) &&
+        worker!.phase === this.stage &&
+        !this.jobs.length &&
+        this.inflight > 0 &&
+        !this.currentWaveFinal;
+      if (canStayParked) {
+        remaining.push(waiter);
+        continue;
+      }
+      clearTimeout(waiter.timer);
+      waiter.resolve(this.claim(waiter.ref));
+    }
+    this.waiters.push(...remaining);
+  }
+
+  claimAsync(ref: string): Promise<Awaited<ReturnType<ArgumentBookWorkerQueue["claim"]>>> {
+    this.checkWallBudget();
+    const worker = this.worker(ref);
+    if (!worker.opened && worker.active) { this.openedWorkers++; worker.opened = true; }
+    const rotate = worker.bytes + AUTOMATIC_BUILD_WORKER_NEXT_ASSIGNMENT_RESERVE >= AUTOMATIC_BUILD_WORKER_CONTEXT_BYTE_LIMIT;
+    const shouldParkForNextWave =
+      this.state === "running" &&
+      worker.active &&
+      worker.phase === this.stage &&
+      !rotate &&
+      !worker.assignment &&
+      !this.jobs.length &&
+      this.inflight > 0 &&
+      !this.currentWaveFinal;
+    if (!shouldParkForNextWave) {
+      return Promise.resolve(this.claim(ref));
+    }
+    return new Promise(resolve => {
+      const entry = {
+        ref,
+        resolve,
+        timer: setTimeout(() => {
+          const idx = this.waiters.indexOf(entry);
+          if (idx >= 0) this.waiters.splice(idx, 1);
+          const live = this.workers.get(ref);
+          if (this.state === "running" && live?.active && live.phase === this.stage && !this.jobs.length && this.inflight > 0 && !this.currentWaveFinal) {
+            resolve({ kind: "wait", retryAfterMs: 1_000 });
+          } else {
+            resolve(this.claim(ref));
+          }
+        }, this.waveWaitTimeoutMs),
+      };
+      this.waiters.push(entry);
+    });
   }
 
   claim(ref: string): Awaited<ReturnType<ArgumentBookWorkerQueue["claim"]>> {
@@ -313,6 +462,7 @@ export class ArgumentBookCoordinator {
         );
         for (const item of newlyAccepted) {
           this.acceptedBoundaryIds.add(item.id);
+          this.boundaryEdgesByPair.set(item.id, item.candidate.edges);
           this.boundaryEdges.push(...item.candidate.edges);
           this.acceptedBoundaries++;
         }
@@ -320,9 +470,10 @@ export class ArgumentBookCoordinator {
       this.retryRejected(job, result.rejected);
     } else {
       try { acceptArgumentBookStructure(this.ctx, job.global, candidate); this.structures++; }
-      catch (error) { this.retry(job, String(error)); }
+      catch (error) { this.retry(job, String(error), jobIds(job), "candidate_validation", false); }
     }
     if (this.state === "running" && !this.jobs.length && !this.inflight) this.advance();
+    this.notifyWaiters();
   }
 
   private worker(ref: string) {
@@ -367,6 +518,15 @@ export class ArgumentBookCoordinator {
       return (scoped || reason).slice(0, 2_000);
     };
     // A readable, correctable response keeps its shared context on the first repair.
+    if ("global" in job && job.global.unitLids && job.global.unitLids.length > 1) {
+      const splitStructure = split || ids.some(id => (this.failures.get(id) ?? 0) >= 2);
+      const tasks = splitArgumentBookStructureTask(this.ctx, job.global, splitStructure);
+      this.availableStructures += tasks.length - 1;
+      for (let i = tasks.length - 1; i >= 0; i--) {
+        this.jobs.push({ global: tasks[i], issue: reason.slice(0, 2_000) });
+      }
+      return;
+    }
     const halfway = split || ids.some(id => (this.failures.get(id) ?? 0) >= 2) ? Math.ceil(ids.length / 2) : ids.length;
     if (halfway < ids.length) {
       const right = ids.slice(halfway);
@@ -383,11 +543,28 @@ export class ArgumentBookCoordinator {
           const boundaries = planArgumentBoundaries({ book: this.book, plan: this.plan, accepted: this.accepted });
           this.boundariesPlanned = true;
           this.totalBoundaries = boundaries.reduce((sum, packet) => sum + packet.targets.length, 0);
+          if (this.previousRelease && this.oldPlan && this.reusedWindowByNewId && this.migrationMap) {
+            const seededBounds = seedIncrementalBoundaries({
+              previousRelease: this.previousRelease,
+              oldPlan: this.oldPlan,
+              reusedWindowByNewId: this.reusedWindowByNewId,
+              migrationMap: this.migrationMap,
+              boundaryPackets: boundaries,
+            });
+            this.mergeFallbacks(seededBounds.reuseFallbackCounts);
+            for (const [id, edges] of seededBounds.reusedBoundaries) {
+              if (!this.preloadedBoundaries.has(id)) {
+                this.preloadedBoundaries.set(id, edges);
+                this.reusedBoundaries++;
+              }
+            }
+          }
           for (const boundary of boundaries) {
             for (const target of boundary.targets) {
               const savedEdges = this.preloadedBoundaries.get(target.id);
               if (savedEdges && !this.acceptedBoundaryIds.has(target.id)) {
                 this.acceptedBoundaryIds.add(target.id);
+                this.boundaryEdgesByPair.set(target.id, savedEdges);
                 this.boundaryEdges.push(...savedEdges);
                 this.acceptedBoundaries++;
               }
@@ -402,13 +579,35 @@ export class ArgumentBookCoordinator {
             });
           }
           this.jobs = remainingBoundaries.reverse();
+          this.currentWaveFinal = true;
           if (this.jobs.length) return;
         }
-        materializeArgumentBook({ ...this.ctx, book: this.book, plan: this.plan, accepted: this.accepted, boundaryEdges: this.boundaryEdges });
+        materializeArgumentBook({
+          ...this.ctx,
+          book: this.book,
+          plan: this.plan,
+          accepted: this.accepted,
+          boundaryEdges: this.boundaryEdges,
+          boundaryEdgesByPair: this.boundaryEdgesByPair,
+          lidMigrationMap: this.migrationMap,
+          writeProvenance: true,
+        });
         this.stage = "book_structure";
         for (const worker of this.workers.values()) this.retire(worker);
       }
+      if (this.previousRelease && !this.structureSeeded) {
+        const structSeed = seedArgumentBookStructureFromRelease({
+          ...this.ctx,
+          previousRelease: this.previousRelease,
+          migrationMap: this.migrationMap,
+        });
+        this.reusedStructureUnits += structSeed.reusedUnitCount;
+        this.reusedStructureSlices += structSeed.reusedSliceCount;
+        this.mergeFallbacks(structSeed.reuseFallbackCounts);
+        this.structureSeeded = true;
+      }
       const wave = nextArgumentBookStructure(this.ctx);
+      this.currentWaveFinal = Boolean(wave.finalWave);
       if (wave.complete) {
         this.outputDir = publishArgumentBook({ ...this.ctx, releaseRoot: path.join(this.config.releaseRoot, this.config.runId) });
         this.state = "completed";
@@ -418,5 +617,6 @@ export class ArgumentBookCoordinator {
         if (!this.jobs.length) throw new Error("No ready BookStructure work");
       }
     } catch (error) { this.fail(String(error)); }
+    finally { this.notifyWaiters(); }
   }
 }

@@ -3,7 +3,13 @@ import path from "node:path";
 import { buildAssetManifest } from "./asset-manifest";
 import { evaluateAutomaticBuildQualityFloor, lowInformationItems } from "./automatic-build-quality";
 import type { AcceptedArgumentCandidate } from "./argument-book-candidates";
+import { LidMigrationMapV1Z, type LidMigrationMapV1 } from "./argument-book-diff";
+import {
+  buildLocalIncrementalProvenance,
+  IncrementalProvenanceV1Z,
+} from "./argument-book-incremental";
 import type { ArgumentBookPlan } from "./argument-book-packets";
+import { disambiguateClaimIdCollisions } from "./argument-book-rebind";
 import { loadBookSource } from "./book-source";
 import { buildBookStructureSidecar } from "./book-structure";
 import { buildTechnicalLearningDiscourseIndex, type TechnicalLearningDiscourseItem } from "./discourse-index";
@@ -64,11 +70,14 @@ export function materializeArgumentBook(input: {
   plan: ArgumentBookPlan;
   accepted: ReadonlyMap<string, AcceptedArgumentCandidate>;
   boundaryEdges?: ReadonlyArray<Pass1Output["edges"][number]>;
+  boundaryEdgesByPair?: ReadonlyMap<string, ReadonlyArray<Pass1Output["edges"][number]>>;
+  lidMigrationMap?: LidMigrationMapV1;
+  writeProvenance?: boolean;
 }): void {
   const { workspaceDir, bookId, book, plan, accepted } = input;
   const header = buildReproducibleProfileArtifactHeader({ book_id: bookId, content_profile: "technical_learning" });
   const byLid = new Map(book.lidNodes.map(node => [node.lid, node]));
-  const graphs: Pass1Output[] = [];
+  const rawWindowGraphs: Array<{ windowId: number; output: Pass1Output }> = [];
   const discourses: TechnicalLearningDiscourseItem[] = [];
   const formulas: FormulaSemantics[] = [];
   const math: MathStructureCandidate[] = [];
@@ -82,7 +91,7 @@ export function materializeArgumentBook(input: {
       }
       seen.add(target.id);
       if (result.kind === "pass1") {
-        graphs.push(result.candidate);
+        rawWindowGraphs.push({ windowId: target.windowId, output: result.candidate });
       } else if (result.kind === "discourse") {
         const items = result.candidate.discourse_items ?? [];
         discourses.push(...items);
@@ -99,10 +108,56 @@ export function materializeArgumentBook(input: {
     }
   }
   if (seen.size !== accepted.size) throw new Error("Accepted results contain unplanned targets");
+
+  const disambiguated = disambiguateClaimIdCollisions(
+    rawWindowGraphs.map(w => ({ windowKey: String(w.windowId), output: w.output })),
+  );
+  const graphs: Pass1Output[] = [];
+  const pass1OutputsByWindowId = new Map<number, Pass1Output>();
+  const renamedByWindowId = new Map<number, Map<string, string>>();
+  const globalUniqueRenames = new Map<string, string>();
+  const collidingOldIds = new Set<string>();
+  for (let i = 0; i < rawWindowGraphs.length; i++) {
+    const winId = rawWindowGraphs[i].windowId;
+    const clean = disambiguated.windows[i];
+    graphs.push(clean.output);
+    pass1OutputsByWindowId.set(winId, clean.output);
+    if (clean.renamedClaims.size > 0) {
+      renamedByWindowId.set(winId, clean.renamedClaims);
+      for (const [oldId, newId] of clean.renamedClaims) {
+        if (globalUniqueRenames.has(oldId)) collidingOldIds.add(oldId);
+        else globalUniqueRenames.set(oldId, newId);
+      }
+    }
+  }
+
   requireQuality("pass1", graphs.map(graph => graph.nodes));
   requireQuality("profile_sidecar", sidecarUnits);
 
-  if (input.boundaryEdges?.length) graphs.push({ nodes: [], edges: [...input.boundaryEdges] });
+  let resolvedBoundaryEdges: Pass1Output["edges"] = [];
+  const resolvedBoundaryByPair = new Map<string, Pass1Output["edges"]>();
+  if (input.boundaryEdgesByPair?.size) {
+    for (const [key, edges] of input.boundaryEdgesByPair) {
+      const m = /^(?:boundary-)?(\d+)(?:-|->)(\d+)$/.exec(key);
+      const leftRenames = m ? renamedByWindowId.get(Number(m[1])) : undefined;
+      const rightRenames = m ? renamedByWindowId.get(Number(m[2])) : undefined;
+      const mapped = edges.map(e => ({
+        ...e,
+        source: leftRenames?.get(e.source) ?? rightRenames?.get(e.source) ?? e.source,
+        target: leftRenames?.get(e.target) ?? rightRenames?.get(e.target) ?? e.target,
+      }));
+      resolvedBoundaryByPair.set(key, mapped);
+      resolvedBoundaryEdges.push(...mapped);
+    }
+  } else if (input.boundaryEdges?.length) {
+    resolvedBoundaryEdges = input.boundaryEdges.map(e => ({
+      ...e,
+      source: !collidingOldIds.has(e.source) ? (globalUniqueRenames.get(e.source) ?? e.source) : e.source,
+      target: !collidingOldIds.has(e.target) ? (globalUniqueRenames.get(e.target) ?? e.target) : e.target,
+    }));
+  }
+
+  if (resolvedBoundaryEdges.length) graphs.push({ nodes: [], edges: resolvedBoundaryEdges });
   const { nodes, edges, report } = mergeAndGate(graphs, book.lidNodes);
   if (report.droppedNodes.length || report.droppedEdges.length || report.prunedOccurrences.length) {
     throw new Error("Accepted graph contains invalid public references");
@@ -119,14 +174,33 @@ export function materializeArgumentBook(input: {
     graphNodes: nodes, lidToWindowIndex: buildLidToWindowIndex(plan.windows),
     discourseIndex: discourse.sidecar, formulaSemantics: formulas,
   });
-  for (const [file, value] of Object.entries({
+  const filesToWrite: Record<string, unknown> = {
     "base.json": base,
     "profile_metadata.json": buildProfileMetadata(header),
     "long_range_candidates.json": { candidates },
     "discourse_index.json": discourse.sidecar,
     "formula_semantics.json": formula,
     "math_structure.json": mathIndex,
-  })) writeFileSync(path.join(workspaceDir, file), JSON.stringify(value), { flag: "wx" });
+  };
+  if (input.lidMigrationMap) {
+    const parsedMap = LidMigrationMapV1Z.parse(input.lidMigrationMap);
+    if (parsedMap.current_book_id !== bookId) {
+      throw new Error(`lid_migration_map current_book_id ${parsedMap.current_book_id} does not match ${bookId}`);
+    }
+    filesToWrite["lid_migration_map.json"] = parsedMap;
+  }
+  if (input.writeProvenance || input.lidMigrationMap) {
+    filesToWrite["incremental_provenance.json"] = buildLocalIncrementalProvenance({
+      bookId,
+      source: book.source,
+      plan,
+      pass1OutputsByWindowId,
+      boundaryEdgesByPair: resolvedBoundaryByPair.size ? resolvedBoundaryByPair : input.boundaryEdgesByPair,
+    });
+  }
+  for (const [file, value] of Object.entries(filesToWrite)) {
+    writeFileSync(path.join(workspaceDir, file), JSON.stringify(value), { flag: "wx" });
+  }
 }
 
 /** The caller supplies a new version root on the staging volume. Rename exposes the complete book at once. */
@@ -154,6 +228,14 @@ export function publishArgumentBook(input: { workspaceDir: string; releaseRoot: 
   if (assets.cover) requireFile(assets.cover.stored_path);
   const grounded = buildBookStructureSidecar(structure.header, structure, base.lid_nodes);
   if (!structure.spine.length || grounded.dropped.length) throw new Error("BookStructure has missing spine or invalid public references");
+  if (existsSync(path.join(workspaceDir, "lid_migration_map.json"))) {
+    const migrationMap = LidMigrationMapV1Z.parse(readJson("lid_migration_map.json"));
+    if (migrationMap.current_book_id !== bookId) throw new Error("Mismatched lid_migration_map identity");
+  }
+  if (existsSync(path.join(workspaceDir, "incremental_provenance.json"))) {
+    const provenance = IncrementalProvenanceV1Z.parse(readJson("incremental_provenance.json"));
+    if (provenance.book_id !== bookId) throw new Error("Mismatched incremental_provenance identity");
+  }
   mkdirSync(path.dirname(destination), { recursive: true });
   renameSync(workspaceDir, destination);
   return destination;

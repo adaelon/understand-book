@@ -110,8 +110,15 @@ BookStructure from Pass1 and profile sidecars. Record `pass2=enabled|disabled` i
 For a new standard plan, call the installed code-owned surface directly:
 
 ```text
-<build-exe> standard-plan <target> --root <root> [--book-id <id>] [--pass2 <enabled|disabled>] [--tutor] [--course] [--course-goal <goal> | --course-route <accepted-route.json>] [budget flags]
+<build-exe> standard-plan <target> --root <root> [--book-id <id>] [--from-release <prevPublishedDir>] [--pass2 <enabled|disabled>] [--tutor] [--course] [--course-goal <goal> | --course-route <accepted-route.json>] [budget flags]
 ```
+
+When updating an already-published technical book (such as 《科学空间》) from a revised or expanded
+manuscript, pass `--from-release <prevPublishedDir>` together with a fresh `--book-id <newBookId>`
+(for example `--book-id spaces-llm-20261208`). If canonical source and assets did not change, the
+planner returns `status: "no_change"`; when changed, it deterministically reports `incremental`
+(`diff_summary`, `reusable_local_targets`, `remaining_local_packets`, `reusable_structure_units`,
+and `estimated_remaining_input_tokens`) and leaves the previous release read-only.
 
 The engine returns `argument_book_build_plan.v1` for an original technical book with Pass1,
 Profile Sidecar and BookStructure, and `explicit_legacy_build_plan.v1` for other supported

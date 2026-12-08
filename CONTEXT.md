@@ -536,13 +536,13 @@ LID 的字符串编码 = 各级序号点分串(如 `3.2.5.2`)。比较用**逐�
 `book.context` 的 near/mid/far 仍是从树邻接、local 边、概念二跳与 long_range 边确定性投影的累积半径 `[ADR-0013]`。`book.query` 原 local/chapter/cross_chapter/global anchor-scope 阶梯曾与它同轴,但该 query 用法已被 referent-first 取证取代:query 只能在 frozen referent 之后复用这些图谱/结构原语扩展证据,不得再以 anchor 为中心扫章或全书。状态:BOUNDARY_CHANGE([docs/adr/0077] 修订 [docs/adr/0016] 的 query 检索部分)。
 
 ## 构建侧增量
-以旧版成果作为计算缓存、生成独立新版基座的构建方式；是否复用由完整任务输入、抽取规则与确定的引用对应决定，工作区位置不决定成果有效性。新版与旧版分别拥有真实内容与引用归属，下游按当前实际依赖确定变化范围。状态：BOUNDARY_CHANGE（[ADR-0146](docs/adr/0146-portable-build-workspaces-and-incremental-book-updates.md)，已接受设计、待实施，承接并修订 ADR-0019）。
+以旧版成果作为计算缓存、生成独立新版基座的构建方式；工作区位置不决定成果有效性，新版与旧版分别拥有真实内容、独立 `book_id` 与引用归属。标准技术书（`argument-book`）直接消费上一版已发布公开书包与确定性段落对应，按子目标与结构单元重绑复用未变成果并通过全量门禁，随包产出可选归属索引闭合多代更新。状态：BOUNDARY_CHANGE（[ADR-0146](docs/adr/0146-portable-build-workspaces-and-incremental-book-updates.md) 确立版本与搬迁边界；[ADR-0201](docs/adr/0201-published-release-seeded-incremental-argument-book-updates.md) 与[切片方案](docs/切片方案-已发布书包驱动的增量预构建.md)定义已发布书包驱动的增量实现，I1–I5 待实施）。
 
 ## 书籍版本
-某一份确定内容形成的独立可读基座，以 book_id 区分其原文、附件及公开成果的归属；搬迁保持身份，内容改版形成关联前一版本的新基座。状态：EXISTING（[ADR-0146](docs/adr/0146-portable-build-workspaces-and-incremental-book-updates.md)，明确 ADR-0019 的版本边界）。
+某一份确定内容形成的独立可读基座，以 book_id 区分其原文、附件及公开成果的归属；搬迁保持身份，内容改版形成关联前一版本的新基座。状态：EXISTING（[ADR-0146](docs/adr/0146-portable-build-workspaces-and-incremental-book-updates.md)、[ADR-0201 §1](docs/adr/0201-published-release-seeded-incremental-argument-book-updates.md#1-复用起点与新版身份)）。
 
 ## 新旧段落对应
-指定两版来源之间，由原文、结构与上下文确定的段落关联，表达原文等价、内容修改、删除或对应未确定，并识别新版新增内容。它服务成果重绑与历史引用投影，不把相同位置编号或同名概念视为内容等价。状态：NEW（[ADR-0146](docs/adr/0146-portable-build-workspaces-and-incremental-book-updates.md)，已接受设计、待实施）。
+指定两版来源之间，由容器结构、标题/原文唯一签名与上下文锚确定的节点关联（`lid_migration_map.json`），表达原文等价（`unchanged`）、内容修改（`modified`）、删除（`removed`）或对应未确定（`unresolved`），并列出新版新增内容（`added`）。它服务构建期结构化坐标与局部内嵌坐标标识符重绑，以及后续历史引用读时投影，不把相同位置编号或无唯一锚的重复文本视为内容等价。状态：NEW（[ADR-0146](docs/adr/0146-portable-build-workspaces-and-incremental-book-updates.md)、[ADR-0201 §2](docs/adr/0201-published-release-seeded-incremental-argument-book-updates.md#2-两级确定性结构对齐与内嵌坐标重写)，I1 待实施）。
 
 ## 记忆迁移(v1→v2 跨基座 citation 重锚)
 保留历史私人记录及其原始引用，在新版阅读时通过确定的来源对应投影可用定位：原文等价可延续，原文变化标需复核，删除或对应未确定保留旧版入口。原会话与阅读位置保持原版归属；教学证据的跨版消费还需正式学习对象的显式对应，不能仅由段落映射推导。状态：BOUNDARY_CHANGE（[ADR-0146](docs/adr/0146-portable-build-workspaces-and-incremental-book-updates.md)，已接受设计、待实施，保留并扩展 ADR-0020 的历史事实与读时投影原则）。

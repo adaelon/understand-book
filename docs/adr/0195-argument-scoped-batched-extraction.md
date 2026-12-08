@@ -12,4 +12,4 @@
 
 本次产物写入独立工作目录。整书所需产物齐全、证据与质量门通过后，通过一次目录重命名发布新版本。插件返回完整书包目录，Reader 打开该目录时切换到新版。已打开的旧版本可以继续阅读。再次启动即开一次全新构建，历史运行记录仅用于比较和诊断。《科学空间》由操作者用原始书稿重新发起，包括此前完成过的 Pass1。[原跨会话续建决策](0042-预构建断点续跑-构建工作区-只物化llm输出-存在性加内容哈希校验-无状态位.md)
 
-本次修订限于标准书籍预构建。原有界派发以包为同次运行的生成单位，接纳粒度仍是各项产物。以每次重新计算的代价换取独立、完整的书籍版本，历史租约、handoff 和恢复代际均不作为新构建的输入。工程和质量验收以同源同范围的样本与整书发布结果为准。[原租约与派发决策](0092-phase-aware-automatic-build-leases-and-executor-dispatch-bundles.md) · [原恢复代际决策](0117-recovery-generation-handoff-and-semantic-result-reuse.md)
+本次修订限于标准书籍全量预构建。原有界派发以包为同次运行的生成单位，接纳粒度仍是各项产物。以每次重新计算的代价换取独立、完整的书籍版本，历史租约、handoff 和恢复代际均不作为新构建的输入。2026-12-08 扩展：书籍内容增补或修订时，以显式指定的上一版已发布公开书包作为缓存生成新 `book_id` 版本的增量预构建，见 [ADR-0201](0201-published-release-seeded-incremental-argument-book-updates.md)。工程和质量验收以同源同范围的样本与整书发布结果为准。[原租约与派发决策](0092-phase-aware-automatic-build-leases-and-executor-dispatch-bundles.md) · [原恢复代际决策](0117-recovery-generation-handoff-and-semantic-result-reuse.md)

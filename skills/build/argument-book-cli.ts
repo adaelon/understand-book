@@ -17,7 +17,7 @@ function integer(value: string | undefined, label: string, min: number, max = Nu
 export function standardBookPlan(args: string[]) {
   const { positionals, values } = parseArgs({
     args, allowPositionals: true, options: {
-      root: { type: "string" }, "book-id": { type: "string" }, pass2: { type: "string" },
+      root: { type: "string" }, "book-id": { type: "string" }, "from-release": { type: "string" }, pass2: { type: "string" },
       course: { type: "boolean" }, tutor: { type: "boolean" },
       "course-goal": { type: "string" }, "course-route": { type: "string" },
       "max-generations": { type: "string" }, "max-estimated-total-tokens": { type: "string" },
@@ -30,6 +30,7 @@ export function standardBookPlan(args: string[]) {
   if ((values.pass2 ?? "disabled") !== "disabled" || values.course || values.tutor ||
       values["course-goal"] || values["course-route"] || !isArgumentBookManuscript(target, root, values["book-id"])) {
     if (values["max-generations"] !== undefined) throw new Error("--max-generations requires argument-book extraction");
+    if (values["from-release"] !== undefined) throw new Error("--from-release requires argument-book extraction");
     return undefined;
   }
   const minutes = values["max-wall-clock-minutes"] === undefined ? undefined : Number(values["max-wall-clock-minutes"]);
@@ -38,6 +39,7 @@ export function standardBookPlan(args: string[]) {
   }
   return prepareArgumentBookPlan(target, root, {
     bookId: values["book-id"],
+    ...(values["from-release"] !== undefined ? { fromRelease: values["from-release"] } : {}),
     budget: {
       on_exceed: "needs_user",
       ...(values["max-estimated-total-tokens"] !== undefined
@@ -109,6 +111,7 @@ export async function argumentBookCommand(args: string[]) {
       bookId: prior.bookId,
       releaseRoot: prior.releaseRoot,
       planId: prior.planId,
+      ...(prior.fromReleaseDir ? { fromReleaseDir: prior.fromReleaseDir } : {}),
       budget,
       registryRoot: resolveAutomaticBuildExecutorRegistryRoot(),
       maxParallel: integer(values["max-parallel"] ?? String(prior.maxParallel ?? 8), "--max-parallel", 1, 8),

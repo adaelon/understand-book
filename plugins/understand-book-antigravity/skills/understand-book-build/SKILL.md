@@ -78,10 +78,11 @@ New `standard_deep` plans default to `pass2=disabled` unless the user explicitly
 Call the Build Engine directly:
 
 ```powershell
-& $env:UNDERSTAND_BOOK_BUILD_EXE standard-plan "<target>" --root "<root>" [--book-id "<id>"] [--pass2 <enabled|disabled>] [--tutor] [--course] [--course-goal "<goal>" | --course-route "<accepted-route.json>"] [--max-generations <n>] [--max-estimated-total-tokens <n>] [--max-wall-clock-minutes <n>]
+& $env:UNDERSTAND_BOOK_BUILD_EXE standard-plan "<target>" --root "<root>" [--book-id "<id>"] [--from-release "<prevPublishedDir>"] [--pass2 <enabled|disabled>] [--tutor] [--course] [--course-goal "<goal>" | --course-route "<accepted-route.json>"] [--max-generations <n>] [--max-estimated-total-tokens <n>] [--max-wall-clock-minutes <n>]
 ```
 
 - Returns `argument_book_build_plan.v1` for an original technical book with Pass1, Profile Sidecar, and BookStructure.
+- When updating from an existing published release (`--from-release "<prevPublishedDir>"`), always assign a new `--book-id` (e.g. `spaces-llm-20261208`) if content or assets changed; the planner returns `status: "no_change"` on zero diff or an `incremental` reuse projection (`diff_summary`, `reusable_local_targets`, `remaining_local_packets`, `reusable_structure_units`) while keeping the previous release read-only.
 - Returns `explicit_legacy_build_plan.v1` for other supported standard scopes (or use `legacy-plan` when explicitly requested or when configuring custom retrieval).
 
 Show the exact stage closure, reuse/create/excluded work, token and wall-clock estimate, budget, `plan_id`, and `plan_digest` (plus source, destination, and any `max_generations` cap). **Require explicit user confirmation of that exact projection before starting execution.** Never infer Pass2, budget approval, or confirmation from earlier turns or "full build". If unconfirmed, stop and ask the user to confirm.
