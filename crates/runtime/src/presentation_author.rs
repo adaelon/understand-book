@@ -101,6 +101,20 @@ pub enum AuthorRequest {
         #[serde(default)]
         initial_state: Option<Value>,
     },
+    CompileTemplate {
+        template: crate::presentation_templates::FastTemplateKind,
+        spec: Value,
+        #[serde(default)]
+        deliver: Option<bool>,
+        #[serde(default)]
+        based_on: Option<PresentationRef>,
+        #[serde(default)]
+        new_object: bool,
+        #[serde(default)]
+        source_ref_ids: Vec<String>,
+        #[serde(default)]
+        teaching_binding: Option<crate::presentation::PresentationTeachingBinding>,
+    },
     Write {
         #[serde(default)]
         action_contract: Vec<crate::presentation_interact::PresentationActionContract>,
@@ -229,9 +243,12 @@ pub fn spec() -> ToolSpec {
     source_properties["teaching_binding"]["description"] = json!("For active Tutor write/patch, bind this exact page version to the accepted current design_ref and block_refs. regions map real id or data-teaching-region attributes to relationships, state_fields and the meaningful observable change. Keep object identity stable across conditions; a static representation is valid. prepare may omit this field to use the current design focus. A changed teaching design requires an explicit current binding when revising a candidate.");
     let mut tool = ToolSpec {
         name: "presentation.author".into(),
-        description: "Create or revise rich answers. prepare replaces the complete run-local phase/framework/focus/needs; phase and needs are required. Omitted framework/focus clear previous values. Call prepare alone; selected guidance applies at the next sampling. It does not create or deliver content. read/search/patch require exactly one delivered reference or current-run candidate_id. read returns a file or offset/length range; search returns literal matches and character offsets. patch applies ordered edits, each old_text matching exactly once, atomically producing a new immutable candidate while preserving other content/resources; optional metadata replaces only supplied fields. write saves a complete candidate and requires title, html and readable_content; based_on selects an exact delivered version, never a candidate. render_plot returns a static SVG asset; render_animation returns a fixed movie asset. Include returned asset_refs and selected libraries on every write. preview executes actions and returns candidate/environment-bound DOM, errors and screenshots; width and viewport are mutually exclusive. deliver saves only a candidate meeting the preview and subsequent-observation contract; changed candidates need new previews.".into(),
+        description: "Create or revise rich answers. Fast track: compile_template compiles a structured JSON spec + ASCII math expressions into a pre-verified 3-viewport responsive interactive page (< 10 ms, zeroeval Math AST + grid validation) and delivers immediately by default (deliver=true); prefer compile_template whenever optimization_2d, discrete_update, compare_curves, or process_steps fits, and always use compile_template on text-only models. Custom HTML track: prepare replaces the complete run-local phase/framework/focus/needs; phase and needs are required. Omitted framework/focus clear previous values. Call prepare alone; selected guidance applies at the next sampling. It does not create or deliver content. read/search/patch require exactly one delivered reference or current-run candidate_id. read returns a file or offset/length range; search returns literal matches and character offsets. patch applies ordered edits, each old_text matching exactly once, atomically producing a new immutable candidate while preserving other content/resources; optional metadata replaces only supplied fields. write saves a complete candidate and requires title, html and readable_content; based_on selects an exact delivered version, never a candidate. render_plot returns a static SVG asset; render_animation returns a fixed movie asset. Include returned asset_refs and selected libraries on every write. preview executes actions and returns candidate/environment-bound DOM, errors and screenshots; width and viewport are mutually exclusive. deliver saves only a candidate meeting the preview and subsequent-observation contract; changed candidates need new previews.".into(),
         parameters: json!({"type":"object","properties":{
-            "operation":{"type":"string","enum":["prepare","render_plot","render_animation","read","read_method","search","patch","write","preview","deliver"]},
+            "operation":{"type":"string","enum":["compile_template","prepare","render_plot","render_animation","read","read_method","search","patch","write","preview","deliver"]},
+            "template":{"type":"string","enum":["optimization_2d","discrete_update","compare_curves","process_steps"],"description":"compile_template: pre-verified interactive engine. optimization_2d: 2D objective heatmap/contours + <=/>=/== constraints feasible region Omega + constrained optimum x* + gradient arrow + 1D slice; discrete_update: 1D iterative sequence x_{k+1}=g(x_k,k,params) + optional curve_expr + step transport + trajectory plot; compare_curves: 1-4 parametric curves + interactive x probe + bar comparison; process_steps: 2-7 nodes + directed edges + 2-8 causal/proof stages."},
+            "spec":{"type":"object","description":"compile_template: structured JSON configuration for the chosen template. Common fields: title (<=36 chars), lead (<=220 chars), first_action (<=90 chars), formula_display (<=200 chars), takeaway (<=220 chars), optional limits, parameters ([{id,label (<=16 chars),min,max,step,default,unit?}], <=5 ASCII ids), presets ([{label (<=14 chars),values}], <=5), walkthrough ([{title (<=18 chars),body (<=110 chars),values?,step?}], <=4). Math expressions use ASCII identifiers, + - * / ^, pi, e, and sin/cos/tan/asin/acos/atan/atan2/exp/ln/log10/log2/sqrt/abs/floor/ceil/round/sign/min/max/clamp/sigmoid/relu/pow. Template-specific fields — optimization_2d: x_axis {symbol,label,min,max}, y_axis {symbol,label,min,max}, objective_expr, optional sense ('minimize'|'maximize'), constraints ([{label,lhs_expr,relation ('<='|'>='|'=='),rhs_expr}]), probe_x, probe_y. discrete_update: state_symbol (default 'x'), initial_expr, update_expr (uses state_symbol, k, params), optional steps (2..=24), curve_expr, equilibrium_expr. compare_curves: x_axis {symbol,label,min,max}, y_label, series ([{id,label,expr,style? ('solid'|'dashed')}], 1..=4), optional probe_x. process_steps: nodes ([{id,label}], 2..=7), optional edges ([{from,to,label?}]), stages ([{title,active_nodes,highlight_edges?,rule,explanation,readings?}], 2..=8)."},
+            "deliver":{"type":"boolean","description":"compile_template: defaults to true (validates math grid & semantics and saves delivered version immediately in one call). Set false only to save an uncommitted candidate for read/patch/preview."},
             "code":{"type":"string","description":"render_plot: statements using plt/fig/ax/data. render_animation: define PresentationAnimation(Scene), with Manim symbols and JSON data available."},
             "data":{"description":"JSON data available as the Python variable data"},
             "size":{"type":"object","properties":{"width":{"type":"integer","minimum":320,"maximum":1600},"height":{"type":"integer","minimum":240,"maximum":1200}},"required":["width","height"],"additionalProperties":false},
@@ -279,6 +296,7 @@ fn input_examples() -> Value {
     let html = "<style>#add{min-width:44px;min-height:44px}</style><h1>证据召回率</h1><output id='result'></output><button id='add'>补齐证据</button><script>let count=window.presentation.initialState.count;const render=()=>document.getElementById('result').textContent=String(count/3);render();document.getElementById('add').onclick=()=>{count=3;render();};window.presentation.registerStateReader(()=>({values:{count}}));window.presentation.registerStateRestorer(saved=>{count=saved.values.page.count;render();});</script>";
     let readable = "已找到两处证据，共需三处。补齐后为一。";
     json!([
+        {"operation":"compile_template","template":"optimization_2d","new_object":true,"source_ref_ids":["SOURCE_REF_FROM_SOURCE_PRESENT"],"spec":{"title":"约束优化与可行域边界","lead":"目标函数倾向无约束谷底，不等式约束把可选方案限制在可行域 Ω 内。","first_action":"拖动预算上限 b，观察可行域边界与金色约束最优解 x* 的移动。","formula_display":"min f(x1,x2) = (x1 - 2)^2 + (x2 - 2)^2,  s.t. x1 + x2 <= b, x1 >= 0, x2 >= 0","takeaway":"当无约束极小点落在可行域外时，约束最优解由紧约束边界决定。","x_axis":{"symbol":"x1","label":"决策变量 x1","min":-0.5,"max":3.5},"y_axis":{"symbol":"x2","label":"决策变量 x2","min":-0.5,"max":3.5},"objective_expr":"(x1 - 2)^2 + (x2 - 2)^2","constraints":[{"label":"预算上限","lhs_expr":"x1 + x2","relation":"<=","rhs_expr":"b"},{"label":"x1 非负","lhs_expr":"x1","relation":">=","rhs_expr":"0"},{"label":"x2 非负","lhs_expr":"x2","relation":">=","rhs_expr":"0"}],"parameters":[{"id":"b","label":"预算上限 b","min":0.8,"max":4.8,"step":0.2,"default":2.4}],"presets":[{"label":"紧约束","values":{"b":1.6}},{"label":"宽松可行域","values":{"b":4.4}}]}},
         {"operation":"prepare","phase":"local","framework":"Compare the found evidence with the required total.","focus":"Revise the existing button label and verify its result.","needs":["editing","state"]},
         {"operation":"render_plot","code":"ax.plot(data['x'], data['y'], marker='o'); ax.set_xlabel('Required'); ax.set_ylabel('Found')","data":{"x":[1,2,3],"y":[1,2,2]},"size":{"width":640,"height":400}},
         {"operation":"render_animation","code":"class PresentationAnimation(Scene):\n    def construct(self):\n        dot = Dot(LEFT)\n        self.add(dot)\n        self.play(dot.animate.shift(RIGHT * data['distance']), run_time=1)\n","data":{"distance":2},"size":{"width":640,"height":360},"cues":[{"id":"middle","label":"Midpoint","at_seconds":0.5}]},
@@ -324,8 +342,16 @@ pub fn redact_history(messages: &mut [crate::Message]) {
             if call.name == "presentation.author" {
                 if let Ok(value) = serde_json::from_str::<Value>(&call.arguments) {
                     let mut locator = json!({"operation":value["operation"],"title":value["title"],"reference":value["reference"],"based_on":value["based_on"],"libraries":value["libraries"]});
+                    if value["operation"] == "compile_template" && locator["title"].is_null() {
+                        if let Some(title) = value.get("spec").and_then(|s| s.get("title")) {
+                            locator["title"] = title.clone();
+                        }
+                    }
                     // Do not rewrite older persisted calls merely to add a new
                     // optional field: checkpoints identify their exact bytes.
+                    if let Some(template) = value.get("template") {
+                        locator["template"] = template.clone();
+                    }
                     if let Some(choice) = value.get("new_object") {
                         locator["new_object"] = choice.clone();
                     }

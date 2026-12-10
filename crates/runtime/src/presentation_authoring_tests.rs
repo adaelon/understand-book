@@ -701,6 +701,37 @@ impl ResidentStatePort for AuthoringPort {
                 self.inspections.push("search");
                 result.body = json!({"status":"matches","matches":[{"text":"comparison","offset":0}]});
             }
+            AuthorRequest::CompileTemplate {
+                template,
+                spec,
+                deliver,
+                source_ref_ids,
+                ..
+            } => {
+                crate::presentation_author::bindings_for(&source_ref_ids, bindings)?;
+                crate::presentation_templates::compile_fast_template(
+                    template,
+                    &spec,
+                    &source_ref_ids,
+                )
+                .map_err(|message| ToolError {
+                    error_code: "PRESENTATION_AUTHORING_FAILED".into(),
+                    category: "validation".into(),
+                    message,
+                })?;
+                self.writes += 1;
+                if deliver.unwrap_or(true) {
+                    self.deliveries += 1;
+                    let reference = crate::presentation::PresentationRef {
+                        presentation_id: "fast-saved".into(),
+                        revision: self.deliveries as u32,
+                    };
+                    result.body = json!({"status":"version_saved","template":template,"reference":reference});
+                    result.delivered = Some(reference);
+                } else {
+                    result.body = json!({"status":"candidate_saved","template":template,"candidate_id":format!("c{}",self.writes)});
+                }
+            }
             AuthorRequest::Write { source_ref_ids, .. } => {
                 crate::presentation_author::bindings_for(&source_ref_ids, bindings)?;
                 self.writes += 1;
@@ -1584,4 +1615,55 @@ fn presentation_sampling_pressure_rebases_runtime_context_without_dropping_turn_
         raw.push(Message {provider_continuation:None,role:Role::Tool,content:Some(format!("OBSERVED_TOOL_RESULT_{step}")),tool_calls:vec![],tool_call_id:Some(format!("read-{step}"))});
     }
     assert!(retired,"real request pressure must invoke snapshot retirement before exhausting the model context");
+}
+
+#[test]
+fn text_only_model_delivers_presentation_via_compile_template_and_blocks_preview_images() {
+    let b = book();
+    let mut port = AuthoringPort::new(&b, "fast-text-only-model");
+    let adapter = RequestPlanRecordingAdapter::new(
+        vec![
+            discover(),
+            // Attempting preview on a text-only model returns a clear validation redirect
+            author(
+                "try-preview",
+                json!({"operation":"preview","candidate_id":"c1"}),
+            ),
+            // One-call compile_template compiles, validates math AST/grid, and delivers!
+            author(
+                "fast-compile",
+                json!({
+                    "operation": "compile_template",
+                    "template": "discrete_update",
+                    "new_object": true,
+                    "spec": {
+                        "title": "梯度下降步长演化",
+                        "lead": "观察不同步长下的一维迭代序列。",
+                        "first_action": "点击下一步推进迭代，观察误差变化。",
+                        "formula_display": "x_{k+1} = x_k - eta * 2 * x_k",
+                        "takeaway": "稳定区间内单调或阻尼收敛。",
+                        "state_symbol": "x",
+                        "initial_expr": "2.5",
+                        "steps": 6,
+                        "curve_expr": "x^2",
+                        "update_expr": "x - eta * 2 * x",
+                        "parameters": [
+                            {"id": "eta", "label": "步长 η", "min": 0.1, "max": 1.0, "step": 0.1, "default": 0.3}
+                        ]
+                    }
+                }),
+            ),
+            turn_final("已生成交互演示页：点击下一步即可观察每轮更新量。"),
+        ],
+        vec![],
+    );
+    let mut profile = adapter.model_runtime_profile();
+    profile.supports_images = Some(false);
+    let mut context = RunContext::new(new_session(), OuterConfig::default(), profile);
+    let out = execute(&mut port, &b, &adapter, &mut context).unwrap();
+    assert!(!out.incomplete);
+    assert!(tool_result(&context.messages, "try-preview").contains("PRESENTATION_TEXT_ONLY_MODEL"));
+    assert_eq!(context.delivered_presentations.len(), 1);
+    assert_eq!(context.delivered_presentations[0].presentation_id, "fast-saved");
+    assert_eq!((port.writes, port.deliveries), (1, 1));
 }

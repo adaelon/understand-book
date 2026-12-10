@@ -260,6 +260,123 @@ impl<H: AuthorStorage> AuthorSession<'_, H> {
                     "initial_state":candidate.content.initial_state,"applied_edits":edits.len(),
                     "next":"Preview and inspect this new candidate in all required environments before deliver. The base and its preview receipts are unchanged."});
             }
+            AuthorRequest::CompileTemplate {
+                template,
+                spec,
+                deliver,
+                based_on,
+                new_object,
+                source_ref_ids,
+                teaching_binding,
+            } => {
+                if new_object && based_on.is_some() {
+                    return Err(invalid("compile_template.new_object=true conflicts with based_on; choose a new object or an exact version revision"));
+                }
+                let base_and_saved = self.with_private(|state| {
+                    let receipt = state.user.agent_history.sessions.iter().find(|s| s.id == self.turn_ref.session_id)
+                        .and_then(|s| s.turns.iter().find(|t| t.turn_id == self.turn_ref.turn_id))
+                        .and_then(|t| t.presentation_follow_up.as_ref());
+                    if let Some(receipt) = receipt {
+                        if !new_object && based_on.as_ref() != Some(&receipt.reference) {
+                            return Err(invalid(format!("Set compile_template.based_on to the exact presentation follow-up reference {} to revise it, or omit based_on and set new_object=true for an intentionally separate presentation", json!(receipt.reference))));
+                        }
+                    }
+                    based_on.as_ref().map(|reference| {
+                        let base = state.read_presentation(&self.turn_ref.session_id, reference)?;
+                        let saved = match receipt {
+                            Some(receipt) => Some(state.read_presentation_state(receipt)?),
+                            None => state.latest_presentation_state(&self.turn_ref.session_id, reference)?,
+                        };
+                        Ok::<_, ToolError>((base, saved))
+                    }).transpose()
+                })?;
+                let mut compiled = runtime::presentation_templates::compile_fast_template(
+                    template,
+                    &spec,
+                    &source_ref_ids,
+                )
+                .map_err(invalid)?;
+                let mut available_bindings = bindings.to_vec();
+                if let Some((base, saved)) = base_and_saved {
+                    if let Some(saved) = saved {
+                        inherit_parameters(
+                            &mut compiled.initial_state,
+                            &compiled.state_contract,
+                            &base.content.state_contract,
+                            &saved.state,
+                        );
+                    }
+                    for binding in base.content.source_bindings {
+                        if !available_bindings
+                            .iter()
+                            .any(|b| b.source_ref_id == binding.source_ref_id)
+                        {
+                            available_bindings.push(binding);
+                        }
+                    }
+                }
+                let method_observations = self.with_private(|state| {
+                    state.presentation_method_observations(&self.turn_ref.session_id, &self.turn_ref.turn_id)
+                })?;
+                let content_files = std::collections::BTreeMap::from([
+                    ("index.html".to_string(), compiled.html),
+                    ("template_spec.json".to_string(), compiled.spec_json),
+                ]);
+                if content_files.values().map(String::len).sum::<usize>() > 1024 * 1024 {
+                    return Err(invalid("Candidate and version assets exceed 1 MiB"));
+                }
+                let content = PresentationContent {
+                    action_contract: compiled.action_contract,
+                    method_refs: Some(Vec::new()),
+                    teaching_binding,
+                    method_observations,
+                    animation_assets: std::collections::BTreeMap::new(),
+                    title: compiled.title,
+                    content_files,
+                    entrypoint: "index.html".into(),
+                    readable_content: compiled.readable_content,
+                    source_bindings: bindings_for(&source_ref_ids, &available_bindings)?,
+                    assumptions: compiled.assumptions,
+                    state_contract: compiled.state_contract,
+                    initial_state: compiled.initial_state,
+                };
+                validate_content_semantics(&content, messages)?;
+                let candidate = self.with_private(|state| {
+                    state.create_presentation_candidate(
+                        &self.turn_ref.session_id,
+                        &self.turn_ref.turn_id,
+                        based_on,
+                        content,
+                    )
+                })?;
+                if deliver.unwrap_or(true) {
+                    let reference = self.with_private(|state| {
+                        cancellation.check()?;
+                        state.persist_presentation_candidate(
+                            &self.turn_ref.session_id,
+                            &self.turn_ref.turn_id,
+                            &candidate.candidate_id,
+                        )
+                    })?;
+                    result.body = json!({
+                        "status": "version_saved",
+                        "template": template,
+                        "reference": reference,
+                        "initial_state": candidate.content.initial_state,
+                        "next": "Conclude normally; Runtime attaches this verified fast-template version to the final answer. History commit is still pending."
+                    });
+                    result.delivered = Some(reference);
+                } else {
+                    result.body = json!({
+                        "status": "candidate_saved",
+                        "template": template,
+                        "candidate_id": candidate.candidate_id,
+                        "based_on": candidate.based_on,
+                        "initial_state": candidate.content.initial_state,
+                        "next": "Candidate compiled from pre-verified template with deliver=false. Read/patch or preview/deliver if needed."
+                    });
+                }
+            }
             AuthorRequest::Write {
                 action_contract,
                 method_refs,

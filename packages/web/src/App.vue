@@ -3047,7 +3047,7 @@ const readerModel = computed(() => {
 const localPresentationAvailable = computed(() => {
   if (network.value.enabled) return undefined;
   const model = readerModel.value;
-  return model ? model.capabilities.images ?? (model.api_protocol === 'legacy_auto') : undefined;
+  return model ? true : undefined;
 });
 let readerModelLoad: Promise<void> | undefined;
 function applyReaderModel(status: ModelSettingsStatus) {

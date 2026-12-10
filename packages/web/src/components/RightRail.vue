@@ -2485,7 +2485,7 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
           </button>
         </div>
           <button v-if="!explainOrigin" type="button" class="presentation-request" data-tour="presentation" role="switch" :aria-checked="presentationRequested" :aria-label="uiText('演示页')"
-            :title="!localPresentationAvailable ? uiText('演示预览需要支持图像的模型，可在顶部切换模型') : presentationUnavailable ? uiText('演示制作暂不可用') : presentationHint()"
+            :title="!localPresentationAvailable ? uiText('请先在顶部配置或选择模型') : presentationUnavailable ? uiText('演示制作暂不可用') : presentationHint()"
             :disabled="presentationUnavailable || sending || canStop || stopping || historyLoading || !!historyError || questionInputBlocked"
             @click="presentationRequested = !presentationRequested">
             <Presentation :size="16" aria-hidden="true" /><span>{{ uiText('演示页') }}</span><span class="presentation-switch-track" aria-hidden="true"><span /></span>
@@ -2793,12 +2793,16 @@ function influenceLabel(influence: ProfileUsageTrace["influences"][number]): str
 .compact-context .task-summary-status { max-width: none; }
 .workspace-settings:hover, .compact-context .task-summary-toggle:hover { background: var(--surface-soft); }
 .right-rail.compact-conversation .conversation-main .agent-input { container: question-field / inline-size; padding: 6px 10px max(8px, env(safe-area-inset-bottom)); }
-.compact-conversation .agent-compose-row { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 4px 6px; gap: 2px 6px; }
+.compact-conversation .agent-compose-row { grid-template-columns: minmax(0, 1fr) auto; align-items: end; padding: 6px; gap: 4px 6px; }
 .compact-conversation .agent-compose-row textarea { grid-column: 1 / -1; }
 .compact-conversation .agent-compose-row > .send-agent, .compact-conversation .agent-compose-row > .stop-agent { grid-column: 2; min-width: 0; padding-inline: 12px; }
-.compact-conversation .composer-controls { grid-column: 1; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-.compact-conversation .composer-controls::-webkit-scrollbar { display: none; }
+.compact-conversation .composer-controls { grid-column: 1; flex-wrap: wrap; overflow: visible; gap: 4px 6px; }
 .compact-conversation .composer-controls > * { flex: 0 0 auto; }
+@container question-field (max-width: 420px) {
+  .compact-conversation .composer-voice :deep(.voice-start) { width: 32px; min-height: 32px; padding: 0; border-radius: 8px; }
+  .compact-conversation .composer-voice :deep(.voice-start span) { display: none; }
+  .compact-conversation .presentation-request { padding: 4px 8px; gap: 5px; min-height: 32px; }
+}
 .workspace-compose-actions { display: flex; align-items: center; gap: 2px; grid-column: 2; }
 .workspace-binding { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--steel); font: inherit; font-size: .73rem; }
 .workspace-binding[aria-pressed="true"] { color: var(--brand-green-deep); }
@@ -3994,8 +3998,7 @@ button.quiet:hover:not(:disabled) { background: var(--surface-soft); color: var(
 @media(max-width:1023px) {
   .follow-up-toggle,.follow-up-origin button { min-height:40px; }
   .reading-gear-btn { min-height: 28px; }
-  .composer-controls { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 4px 6px; }
-  .composer-controls::-webkit-scrollbar { display: none; }
+  .composer-controls { flex-wrap: wrap; overflow: visible; gap: 4px 6px; }
   .composer-controls > * { flex: 0 0 auto; }
 }
 </style>

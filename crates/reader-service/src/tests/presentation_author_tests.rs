@@ -29,6 +29,8 @@ pub mod se3;
 pub mod se8;
 #[path = "presentation_repair_tests.rs"]
 pub mod repair;
+#[path = "presentation_fast_template_tests.rs"]
+pub mod fast_templates;
 use crate::agent_run::{AppStatePort, BorrowedAppPort, RuntimeStatePort};
 use runtime::{
     presentation_author::*,

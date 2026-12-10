@@ -75,6 +75,7 @@ pub mod observation;
 pub mod orchestrator;
 pub mod presentation;
 pub mod presentation_author;
+pub mod presentation_templates;
 pub mod board_author;
 pub mod presentation_interact;
 pub mod presentation_methods;

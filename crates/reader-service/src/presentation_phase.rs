@@ -109,6 +109,6 @@ pub(super) fn prepare_message(
     }
     let basis = json!({"original_question":turn.user, "saved_answer":turn.outcome.as_ref().and_then(|o| o.answer.as_ref()),
         "source_bindings":turn.source_bindings});
-    message.push_str(&format!("\n\nCreate the presentation for this already delivered explanation: {basis}. Re-read the original source needed for this page. Save one specific first action and its observable effect in the entry HTML and readable_content of the same revision. Perform that action in preview and inspect the resulting screenshot before delivery."));
+    message.push_str(&format!("\n\nCreate the presentation for this already delivered explanation: {basis}. Re-read the original source needed for this page. Save one specific first action and its observable effect in the entry HTML and readable_content of the same revision. Whenever optimization_2d, discrete_update, compare_curves, or process_steps fits the core relationship (and always on text-only models), deliver in one call via presentation.author(operation=\"compile_template\") with observed source_ref_ids. Use custom HTML (prepare -> write -> preview -> deliver, performing the first action in preview and inspecting screenshots) only when custom visuals outside those four verified engines are required."));
     Ok(())
 }

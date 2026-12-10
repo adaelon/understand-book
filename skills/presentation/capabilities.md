@@ -1,5 +1,6 @@
 Presentation capability directory:
 
+- compile_template: fast 1-call delivery (`optimization_2d`, `discrete_update`, `compare_curves`, `process_steps`) using structured JSON + ASCII math expressions inside a pre-verified 3-viewport responsive shell with built-in numerical grid validation and action bindings. Prefer this fast track whenever one of the four engines fits, and always use it on text-only models.
 - HTML prose, formulas, native controls and inline SVG/Canvas can express static or live relationships without an extra renderer.
 - editing: read/search/patch for local revisions; write for a new page, broad redesign or changed resource selection.
 - static_plot: render_plot produces a fixed Python/Matplotlib SVG and an inspection image.

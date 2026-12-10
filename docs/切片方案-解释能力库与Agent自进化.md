@@ -479,3 +479,23 @@ SE10 验证器改进：由真实漏检触发，形成新合同后回到 SE8
 - §6.2、§8，第 22、27 页：关注代理指标与真实目标分离，验证方法的共同改进仍需独立检验。
 
 综述中的验证层级是定性整理，不作为统一计分权重或已证明的效果定律。本方案的切片、字段和采用流程是结合本项目事实作出的工程设计。
+
+## 12. 双轨混合快速演示通道（`compile_template`，2026-12-10）
+
+### §12.1 冻结响应式外壳 + 零 `eval` 数学 AST 快速交付
+
+**决策**：在保留自由 HTML（`prepare -> write -> preview -> deliver`）逃生门的同时，新增单步编译交付入口 `presentation.author(operation="compile_template")`，覆盖四类高频数学/机制引擎（`optimization_2d`、`discrete_update`、`compare_curves`、`process_steps`），并放开纯文本模型（`supports_images = Some(false)`，如 `deepseek-flash`）的演示页入口。
+**否决**：① 纯靠小模型直出 26 KB HTML（输出 token 仍需 45–90s 且窄屏易溢出）；② 完全砍掉自由 HTML（会损失 Konva/Three.js/Manim 特殊几何与空间场景）。
+**命门**：`compile_template` 禁止运行期 `eval` / `new Function`，所有数学表达式在 Rust 端解析为类型化 `ExprAst` 并做 25×25 网格 / 轨迹有界性校验与窄屏字数预算检查；`SetParameters` 动作契约仅绑定真实渲染的滑块控件，纯文本模型调用图像观察操作（`preview` / `render_plot` / `render_animation`）时返回 `PRESENTATION_TEXT_ONLY_MODEL` 引导改走 `compile_template`。
+**何时回头**：当某类新学科高频交互（如矩阵行变换或概率树）在自由 HTML 通道中反复出现超过 3 次时，按同样三视口预验证标准提升为第 5 个冻结模板。
+
+**代码链路与复跑验证入口**：
+- 核心实现：`crates/runtime/src/presentation_templates.rs:compile_fast_template`、`crates/runtime/src/presentation_author.rs:AuthorRequest::CompileTemplate`、`crates/reader-service/src/presentation_author.rs:AuthorSession::author`、`crates/runtime/src/orchestrator.rs`（纯文本模型开放与图像工具护栏）、`packages/web/src/App.vue:localPresentationAvailable`。
+- 最短复验命令：
+  - `cargo test -p runtime presentation_templates`
+  - `cargo test -p runtime text_only_model_delivers_presentation_via_compile_template_and_blocks_preview_images`
+  - `$env:FAST_TEMPLATE_EVIDENCE_DIR = "docs/evidence/presentation-fast-20261210"; cargo test -p reader-service fast_compile_template_delivers_in_milliseconds_and_passes_all_three_browser_viewports`
+- 实测耗时与压缩证据（`docs/evidence/presentation-fast-20261210/timing_benchmark.json`）：
+  - 宿主侧编译 + AST 网格校验：22.9–26.7 ms（含版本持久化总计 63.4 ms），对照单轮 3 视口无头 Edge 预览 6,816–8,301 ms（宿主侧提速 278x–311x）；
+  - 模型输出载荷：762–1,593 bytes JSON（对照参考 HTML 示范 25,878 bytes，压缩 16x–34x），工具往返从 9–12 轮串行降至 1 轮调用，四套模板均通过 `320×420 touch`、`640×240 touch`、`960×720 mouse` 实测渲染、动作交互与状态恢复校验。
+

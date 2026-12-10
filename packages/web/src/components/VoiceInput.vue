@@ -121,7 +121,7 @@ onBeforeUnmount(cancel);
 
 <template>
   <div class="voice-input" :class="{ opened: phase !== 'idle' }">
-    <button v-if="phase === 'idle'" type="button" class="voice-start" :disabled="disabled || occupied" @click="start">
+    <button v-if="phase === 'idle'" type="button" class="voice-start" :aria-label="t('语音输入')" :title="t('语音输入')" :disabled="disabled || occupied" @click="start">
       <Mic :size="16" aria-hidden="true" /><span>{{ t('语音输入') }}</span>
     </button>
     <template v-else>

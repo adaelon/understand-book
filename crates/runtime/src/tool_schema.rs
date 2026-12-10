@@ -165,6 +165,17 @@ pub(crate) fn complete_spec(mut tool: ToolSpec) -> ToolSpec {
                 schema,
                 "operation",
                 &[
+                    (
+                        "compile_template",
+                        &["template", "spec"],
+                        &[
+                            "deliver",
+                            "based_on",
+                            "new_object",
+                            "source_ref_ids",
+                            "teaching_binding",
+                        ],
+                    ),
                     ("prepare", &["phase", "needs"], &["framework", "focus", "teaching_binding"]),
                     ("read_method", &["method_id", "revision"], &["file", "offset", "length"]),
                     ("render_plot", &["code"], &["data", "size"]),
@@ -253,6 +264,7 @@ pub(crate) fn complete_spec(mut tool: ToolSpec) -> ToolSpec {
                 "width",
                 "viewport",
                 "teaching_binding",
+                "deliver",
             ] {
                 nullable(schema, field);
             }

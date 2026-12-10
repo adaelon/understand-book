@@ -6436,7 +6436,7 @@ fn build_sample_request(
         && !local_music && !local_video && book.experimental_read_access().is_none();
     let mut model_specs = if ordinary_reading {
         crate::tool_exposure::reading_specs(tool_registry,
-            runtime_profile.supports_images != Some(false) && tool_exposure_state.presentation_unavailable_reason.is_none())
+            tool_exposure_state.presentation_unavailable_reason.is_none())
     } else {
         Vec::new()
     };
@@ -7658,7 +7658,7 @@ fn run_context_inner(
     let expression_conversation = expression_coach_conversation(messages);
     context.cancellation.check()?;
     let mut tool_registry = crate::experiment::registry(book, resident_tool_registry());
-    if context.defer_presentation || runtime_profile.supports_images == Some(false) {
+    if context.defer_presentation {
         tool_registry = tool_registry.without_presentation_authoring();
     }
     if !state.board_authoring_available() { tool_registry = tool_registry.without_board_authoring(); }
@@ -9452,6 +9452,20 @@ fn run_context_inner(
                         let mut request: crate::presentation_author::AuthorRequest = serde_json::from_str(&tc.arguments)
                             .map_err(|e| ToolError { error_code: "PRESENTATION_ARGUMENTS_INVALID".into(), category: "validation".into(), message:e.to_string() })?;
                         use crate::presentation_author::AuthorRequest;
+                        if runtime_profile.supports_images == Some(false)
+                            && matches!(
+                                &request,
+                                AuthorRequest::Preview { .. }
+                                    | AuthorRequest::RenderPlot { .. }
+                                    | AuthorRequest::RenderAnimation { .. }
+                            )
+                        {
+                            return Err(ToolError {
+                                error_code: "PRESENTATION_TEXT_ONLY_MODEL".into(),
+                                category: "validation".into(),
+                                message: "The active model is text-only and cannot inspect PNG screenshots from preview/render_plot/render_animation. Call presentation.author with operation=\"compile_template\" and one of the pre-verified templates (optimization_2d, discrete_update, compare_curves, process_steps) to compile, numerically verify, and deliver directly.".into(),
+                            });
+                        }
                         if let AuthorRequest::Read {reference:Some(reference), ..}
                             | AuthorRequest::Search {reference:Some(reference), ..}
                             | AuthorRequest::Patch {reference:Some(reference), ..} = &request {
@@ -9483,7 +9497,9 @@ fn run_context_inner(
                                     require_sampled_teaching_design(Some(tutor), context.sampled_teaching_design_ref.as_deref(), requested)?;
                                     if let Some(binding) = teaching_binding { validate_presentation_teaching_focus(tutor, binding)?; }
                                 }
-                                AuthorRequest::Write { teaching_binding, .. } | AuthorRequest::Patch { teaching_binding, .. } => {
+                                AuthorRequest::CompileTemplate { teaching_binding, .. }
+                                | AuthorRequest::Write { teaching_binding, .. }
+                                | AuthorRequest::Patch { teaching_binding, .. } => {
                                     require_sampled_teaching_design(Some(tutor), context.sampled_teaching_design_ref.as_deref(), teaching_binding.as_ref().map(|b| b.design_ref.as_str()))?;
                                     let binding = teaching_binding.as_ref().expect("validated design binding");
                                     validate_presentation_teaching_focus(tutor, binding)?;
@@ -9497,7 +9513,8 @@ fn run_context_inner(
                                 _ => {}
                             }
                         }
-                        if let crate::presentation_author::AuthorRequest::Write { teaching_binding:Some(binding), .. }
+                        if let crate::presentation_author::AuthorRequest::CompileTemplate { teaching_binding:Some(binding), .. }
+                            | crate::presentation_author::AuthorRequest::Write { teaching_binding:Some(binding), .. }
                             | crate::presentation_author::AuthorRequest::Patch { teaching_binding:Some(binding), .. } = &request {
                             authored_design_ref = Some(binding.design_ref.clone());
                         }
@@ -10875,7 +10892,7 @@ mod tests {
                             serde_json::json!({"status":"version_saved","reference":reference});
                         result.delivered = Some(reference);
                     }
-                    AuthorRequest::Prepare { .. } | AuthorRequest::Search { .. } | AuthorRequest::Patch { .. } | AuthorRequest::ReadMethod { .. } | AuthorRequest::Read { .. } | AuthorRequest::RenderPlot { .. } | AuthorRequest::RenderAnimation { .. } => unreachable!(),
+                    AuthorRequest::CompileTemplate { .. } | AuthorRequest::Prepare { .. } | AuthorRequest::Search { .. } | AuthorRequest::Patch { .. } | AuthorRequest::ReadMethod { .. } | AuthorRequest::Read { .. } | AuthorRequest::RenderPlot { .. } | AuthorRequest::RenderAnimation { .. } => unreachable!(),
                 }
                 Ok(result)
             }
@@ -11016,7 +11033,8 @@ mod tests {
                 };
                 match req {
                     AuthorRequest::Prepare { .. } => unreachable!("prepare is run-local"),
-                    AuthorRequest::Write { .. }
+                    AuthorRequest::CompileTemplate { .. }
+                    | AuthorRequest::Write { .. }
                     | AuthorRequest::Search { .. }
                     | AuthorRequest::Patch { .. }
                     | AuthorRequest::ReadMethod { .. } | AuthorRequest::Read { .. }
@@ -11209,7 +11227,7 @@ mod tests {
                             serde_json::json!({"status":"version_saved","reference":reference});
                         result.delivered = Some(reference);
                     }
-                    AuthorRequest::Prepare { .. } | AuthorRequest::Search { .. } | AuthorRequest::Patch { .. } | AuthorRequest::ReadMethod { .. } | AuthorRequest::Read { .. } | AuthorRequest::RenderAnimation { .. } => unreachable!(),
+                    AuthorRequest::CompileTemplate { .. } | AuthorRequest::Prepare { .. } | AuthorRequest::Search { .. } | AuthorRequest::Patch { .. } | AuthorRequest::ReadMethod { .. } | AuthorRequest::Read { .. } | AuthorRequest::RenderAnimation { .. } => unreachable!(),
                 }
                 Ok(result)
             }
@@ -11331,7 +11349,7 @@ mod tests {
                             revision: 1,
                         });
                     }
-                    AuthorRequest::Prepare { .. } | AuthorRequest::Search { .. } | AuthorRequest::Patch { .. } | AuthorRequest::ReadMethod { .. } | AuthorRequest::Read { .. } | AuthorRequest::RenderPlot { .. } | AuthorRequest::RenderAnimation { .. } => unreachable!(),
+                    AuthorRequest::CompileTemplate { .. } | AuthorRequest::Prepare { .. } | AuthorRequest::Search { .. } | AuthorRequest::Patch { .. } | AuthorRequest::ReadMethod { .. } | AuthorRequest::Read { .. } | AuthorRequest::RenderPlot { .. } | AuthorRequest::RenderAnimation { .. } => unreachable!(),
                 }
                 Ok(r)
             }
