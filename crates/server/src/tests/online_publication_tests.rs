@@ -148,6 +148,38 @@ fn published_library_rejects_same_book_id_content_change_and_retains_incremental
     assert!(library.load("A", &v1.reference).is_ok());
 }
 
+#[test]
+fn published_library_admits_ubk_single_file_package() {
+    let root = tempfile::tempdir().unwrap();
+    let src_dir = tempfile::tempdir().unwrap();
+    material(src_dir.path(), "ubk-cloud-book", b"image-bytes");
+
+    let ubk_holder = tempfile::tempdir().unwrap();
+    let ubk_path = ubk_holder.path().join("ubk-cloud-book.ubk");
+    read_tools::ubk::pack_ubk(
+        src_dir.path(),
+        &ubk_path,
+        &read_tools::ubk::PackUbkOptions::default(),
+    )
+    .unwrap();
+
+    let writer = ServiceWriter::acquire(root.path()).unwrap();
+    let mut control = ControlStore::open(writer).unwrap();
+    control.create_user("A").unwrap();
+    let mut library = PublishedLibrary::new(control);
+
+    let admitted = library
+        .publish_online(&PublicationRequest {
+            operation_id: "publish-ubk".into(),
+            input_directory: ubk_path,
+            grant_users: vec!["A".into()],
+        })
+        .unwrap();
+    assert_eq!(admitted.reference.book_id, "ubk-cloud-book");
+    let loaded = library.load("A", &admitted.reference).unwrap();
+    assert_eq!(loaded.book.base.book_id, "ubk-cloud-book");
+}
+
 #[cfg(unix)]
 #[test]
 fn online_publication_socket_keeps_http_readable_during_import_and_replays_after_restart() {

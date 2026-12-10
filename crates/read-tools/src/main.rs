@@ -1,17 +1,148 @@
-//! read-tools CLI:headless 驱动 4 个确定性叶子工具(切片0:manifest/text)`[ADR-0024]`。
-//!   read-tools <book_dir> manifest [lid]       # 无 lid=总览;有 lid=该 LID node+stats
-//!   read-tools <book_dir> text <lid> [end_lid] # 取真原文(单 LID 或 LID 区间)
-//!   read-tools <book_dir> context <lid> [near|mid|far] [k] # context 纯指针(k=数字|all,默认 DEFAULT_NEAR_K)
-//!   read-tools <book_dir> concept <name>       # 概念/实体全量 occurrences + 关联实体
-use read_tools::Book;
-use std::process::exit;
+//! read-tools CLI:headless 驱动确定性叶子工具与 `.ubk` 书包管理 `[ADR-0024 / ADR-0202]`。
+//!   read-tools <book_dir_or_ubk> manifest [lid]
+//!   read-tools <book_dir_or_ubk> text <lid> [end_lid]
+//!   read-tools <book_dir_or_ubk> context <lid> [near|mid|far] [k]
+//!   read-tools <book_dir_or_ubk> concept <name>
+//!   read-tools pack <book_dir> <out.ubk> [--mode full|lens] [--title <title>] [--license <spdx>] [--source-url <url>] [--edition <ver>] [--omit-assets]
+//!   read-tools unpack <book.ubk> <out_dir>
+//!   read-tools hydrate <book.ubk> <source_txt_or_dir>
+//!   read-tools inspect <book.ubk>
+use read_tools::{
+    ubk::{hydrate_ubk, inspect_ubk, pack_ubk, unpack_ubk, PackUbkOptions, UbkMode},
+    Book,
+};
+use std::{path::Path, process::exit};
+
+fn print_usage() -> ! {
+    eprintln!(
+        "usage:
+  read-tools <book_dir_or_ubk> manifest [lid] | text <lid> [end_lid] | context <lid> [near|mid|far] [k] | concept <name> | paper_reading_guide [mode] [stage]
+  read-tools pack <book_dir> <out.ubk> [--mode full|lens] [--title <title>] [--license <spdx>] [--source-url <url>] [--edition <ver>] [--omit-assets]
+  read-tools unpack <book.ubk> <out_dir>
+  read-tools hydrate <book.ubk> <source_txt_or_dir>
+  read-tools inspect <book.ubk>"
+    );
+    exit(2);
+}
+
+fn run_pack(args: &[String]) -> ! {
+    if args.len() < 4 {
+        print_usage();
+    }
+    let book_dir = Path::new(&args[2]);
+    let out_file = Path::new(&args[3]);
+    let mut opts = PackUbkOptions::default();
+    let mut i = 4;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--mode" => {
+                i += 1;
+                let Some(val) = args.get(i) else { print_usage() };
+                opts.mode = match UbkMode::parse(val) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        exit(2);
+                    }
+                };
+            }
+            "--title" => {
+                i += 1;
+                opts.title = args.get(i).cloned();
+            }
+            "--license" => {
+                i += 1;
+                opts.license = args.get(i).cloned();
+            }
+            "--source-url" => {
+                i += 1;
+                opts.source_url = args.get(i).cloned();
+            }
+            "--edition" => {
+                i += 1;
+                opts.edition = args.get(i).cloned();
+            }
+            "--omit-assets" => {
+                opts.include_assets = false;
+            }
+            other => {
+                eprintln!("未知 pack 参数: {other}");
+                exit(2);
+            }
+        }
+        i += 1;
+    }
+    match pack_ubk(book_dir, out_file, &opts) {
+        Ok(summary) => {
+            println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+            exit(0);
+        }
+        Err(e) => {
+            eprintln!("打包失败: {e}");
+            exit(1);
+        }
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("usage: read-tools <book_dir> manifest [lid] | text <lid> [end_lid] | context <lid> [near|mid|far] [k] | concept <name> | paper_reading_guide [mode] [stage]");
-        exit(2);
+        print_usage();
     }
+
+    match args[1].as_str() {
+        "pack" => run_pack(&args),
+        "unpack" => {
+            if args.len() < 4 {
+                print_usage();
+            }
+            match unpack_ubk(Path::new(&args[2]), Path::new(&args[3])) {
+                Ok(count) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": true,
+                            "files_unpacked": count,
+                            "out_dir": args[3],
+                        }))
+                        .unwrap()
+                    );
+                    exit(0);
+                }
+                Err(e) => {
+                    eprintln!("解包失败: {e}");
+                    exit(1);
+                }
+            }
+        }
+        "hydrate" => {
+            if args.len() < 4 {
+                print_usage();
+            }
+            match hydrate_ubk(Path::new(&args[2]), Path::new(&args[3])) {
+                Ok(summary) => {
+                    println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+                    exit(0);
+                }
+                Err(e) => {
+                    eprintln!("注水失败: {e}");
+                    exit(1);
+                }
+            }
+        }
+        "inspect" => match inspect_ubk(Path::new(&args[2])) {
+            Ok(summary) => {
+                println!("{}", serde_json::to_string_pretty(&summary).unwrap());
+                exit(0);
+            }
+            Err(e) => {
+                eprintln!("读取书包信息失败: {e}");
+                exit(1);
+            }
+        },
+        _ => {}
+    }
+
     let (dir, cmd) = (&args[1], args[2].as_str());
     let book = match Book::load(dir) {
         Ok(b) => b,
@@ -105,7 +236,7 @@ fn main() {
             }
         }
         other => {
-            eprintln!("未知命令: {other}(切片0 支持 manifest/text/context/concept)");
+            eprintln!("未知命令: {other}(支持 manifest/text/context/concept/pack/unpack/hydrate/inspect)");
             exit(2);
         }
     }

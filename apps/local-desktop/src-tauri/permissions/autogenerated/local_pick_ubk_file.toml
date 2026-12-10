@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-local-pick-ubk-file"
+description = "Enables the local_pick_ubk_file command without any pre-configured scope."
+commands.allow = ["local_pick_ubk_file"]
+
+[[permission]]
+identifier = "deny-local-pick-ubk-file"
+description = "Denies the local_pick_ubk_file command without any pre-configured scope."
+commands.deny = ["local_pick_ubk_file"]

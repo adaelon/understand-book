@@ -2727,7 +2727,7 @@ pub struct BinaryReply {
     pub body: Vec<u8>,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct BookLibraryEntry {
     name: String,
     title: Option<String>,
@@ -3537,10 +3537,54 @@ fn register_external_workspace(state: &AppState, workspace: &Path) -> Result<(),
     std::fs::rename(temporary, path).map_err(|error| error.to_string())
 }
 
+type BookDirFileStamp = Option<(u64, Option<std::time::SystemTime>)>;
+
+fn file_stamp(path: &Path) -> BookDirFileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+fn book_dir_signature(path: &Path) -> [BookDirFileStamp; 8] {
+    [
+        file_stamp(path),
+        file_stamp(&path.with_extension("display.json")),
+        file_stamp(&path.join("base.json")),
+        file_stamp(&path.join("inquiry_course.json")),
+        file_stamp(&path.join("asset_manifest.json")),
+        file_stamp(&path.join("paper_metadata.json")),
+        file_stamp(&path.join("source.txt")),
+        file_stamp(&workbench_input_manifest_path(path)),
+    ]
+}
+
+fn cached_book_library_entry(path: &Path) -> Option<BookLibraryEntry> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<
+        std::sync::Mutex<HashMap<PathBuf, ([BookDirFileStamp; 8], Option<BookLibraryEntry>)>>,
+    > = OnceLock::new();
+    let sig = book_dir_signature(path);
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((prev_sig, cached)) = guard.get(path) {
+            if *prev_sig == sig {
+                return cached.clone();
+            }
+        }
+    }
+    let computed = book_library_entry(path);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 2048 {
+            guard.clear();
+        }
+        guard.insert(path.to_path_buf(), (sig, computed.clone()));
+    }
+    computed
+}
+
 fn list_mixed_book_library(root: &Path) -> Vec<BookLibraryEntry> {
     let mut books = list_book_library(root);
     for workspace in read_library_registry(root).workspaces {
-        if let Some(entry) = book_library_entry(Path::new(&workspace)) {
+        if let Some(entry) = cached_book_library_entry(Path::new(&workspace)) {
             books.push(entry);
         }
     }
@@ -3558,16 +3602,39 @@ fn list_book_library(root: &Path) -> Vec<BookLibraryEntry> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
-    let mut books = entries
+    let dirs: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let file_type = entry.file_type().ok()?;
-            if !file_type.is_dir() {
-                return None;
-            }
-            book_library_entry(&entry.path())
+            let path = entry.path();
+            let ft = entry.file_type().ok()?;
+            (ft.is_dir() || (ft.is_file() && read_tools::ubk::is_ubk_path(&path))).then_some(path)
         })
-        .collect::<Vec<_>>();
+        .collect();
+    let mut books = if dirs.len() <= 4 {
+        dirs.iter()
+            .filter_map(|dir| cached_book_library_entry(dir))
+            .collect::<Vec<_>>()
+    } else {
+        let workers = dirs.len().min(4);
+        let chunk_size = dirs.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = dirs
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .filter_map(|dir| cached_book_library_entry(dir))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect::<Vec<_>>()
+        })
+    };
     books.sort_by(|a, b| {
         a.book_id
             .cmp(&b.book_id)
@@ -3578,6 +3645,23 @@ fn list_book_library(root: &Path) -> Vec<BookLibraryEntry> {
 }
 
 fn book_library_entry(path: &Path) -> Option<BookLibraryEntry> {
+    if read_tools::ubk::is_ubk_path(path) {
+        let summary = read_tools::ubk::inspect_ubk(path).ok()?;
+        let name = path.file_name()?.to_string_lossy().to_string();
+        return Some(BookLibraryEntry {
+            title: book_title::read(path, summary.title.as_deref()),
+            name,
+            book_id: summary.book_id,
+            dir: path_string(path),
+            cover: book_cover::local(path),
+            has_course: summary.has_course,
+            route: if summary.package_mode == read_tools::ubk::UbkMode::Full {
+                "reader".into()
+            } else {
+                "workbench".into()
+            },
+        });
+    }
     let base_path = path.join("base.json");
     let draft_manifest = read_workbench_input_manifest(path).ok().flatten();
     if !base_path.is_file() && draft_manifest.is_none() {
@@ -3608,15 +3692,104 @@ fn book_library_entry(path: &Path) -> Option<BookLibraryEntry> {
     })
 }
 
+#[derive(Deserialize)]
+struct BaseBookIdOnly {
+    book_id: Option<String>,
+}
+
+fn extract_top_level_book_id_prefix(prefix: &str) -> Option<String> {
+    let bytes = prefix.as_bytes();
+    let mut i = 0;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        break;
+                    }
+                    i += 1;
+                }
+                if i >= bytes.len() {
+                    return None;
+                }
+                let token = &prefix[start..=i];
+                i += 1;
+                if depth == 1 && token == "\"book_id\"" {
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i >= bytes.len() || bytes[i] != b':' {
+                        return None;
+                    }
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i >= bytes.len() || bytes[i] != b'"' {
+                        return None;
+                    }
+                    let val_start = i;
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == b'"' {
+                            let raw_str = &prefix[val_start..=i];
+                            return serde_json::from_str::<String>(raw_str)
+                                .ok()
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty());
+                        }
+                        i += 1;
+                    }
+                    return None;
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 fn read_book_id_from_base(path: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    value
-        .get("book_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = Vec::with_capacity(8192);
+    (&mut file).take(8192).read_to_end(&mut head).ok()?;
+    let prefix = String::from_utf8_lossy(&head);
+    if let Some(id) = extract_top_level_book_id_prefix(&prefix) {
+        return Some(id);
+    }
+    if head.len() < 8192 {
+        return serde_json::from_slice::<BaseBookIdOnly>(&head)
+            .ok()?
+            .book_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+    let file = std::fs::File::open(path).ok()?;
+    serde_json::from_reader::<_, BaseBookIdOnly>(std::io::BufReader::new(file))
+        .ok()?
+        .book_id
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 fn path_string(path: &Path) -> String {
@@ -3964,6 +4137,28 @@ pub fn route_book(
 }
 
 fn route_asset_manifest(book: &Book, book_dir: &Path) -> Reply {
+    if read_tools::ubk::is_ubk_path(book_dir) {
+        return match read_tools::ubk::read_ubk_file_string(book_dir, "asset_manifest.json") {
+            Ok(Some(raw)) => match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(value) => ok_json(&value),
+                Err(e) => err_reply(&ToolError {
+                    error_code: "ASSET_MANIFEST_INVALID".into(),
+                    category: "internal".into(),
+                    message: format!("asset_manifest.json 非合法 JSON: {e}"),
+                }),
+            },
+            Ok(None) => ok_json(&json!({
+                "version": "asset_manifest.v1",
+                "book_id": book.base.book_id,
+                "images": [],
+            })),
+            Err(e) => err_reply(&ToolError {
+                error_code: "ASSET_MANIFEST_READ_FAILED".into(),
+                category: "internal".into(),
+                message: format!("读取 .ubk asset_manifest.json 失败: {e}"),
+            }),
+        };
+    }
     let path = book_dir.join("asset_manifest.json");
     match std::fs::read_to_string(&path) {
         Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
@@ -5523,6 +5718,11 @@ fn workbench_book_id(
                 .filter(|s| !s.is_empty())
         })
         .map(str::to_string)
+        .or_else(|| {
+            read_tools::ubk::is_ubk_path(book_dir)
+                .then(|| read_tools::ubk::inspect_ubk(book_dir).ok().map(|s| s.book_id))
+                .flatten()
+        })
         .or_else(|| read_book_id_from_base(&book_dir.join("base.json")))
         .or_else(|| {
             book_dir
@@ -6556,6 +6756,9 @@ fn route_build_workbench(book: &Book, book_dir: &Path) -> Reply {
 }
 
 pub fn build_workbench_snapshot(book: &Book, book_dir: &Path, maintain_jobs: bool) -> Reply {
+    if read_tools::ubk::is_ubk_path(book_dir) {
+        return route_existing_technical_book_workbench(book, book_dir);
+    }
     if book_dir.join(music_media::MANIFEST).exists() {
         return match music_media::load(book_dir).and_then(|manifest| {
             if manifest.book_id != book.base.book_id { return Err(service_error::missing()); }
@@ -7388,6 +7591,24 @@ fn read_json_artifact(
 }
 
 fn source_manifest_value(book_dir: &Path) -> Result<serde_json::Value, ToolError> {
+    if read_tools::ubk::is_ubk_path(book_dir) {
+        let raw = read_tools::ubk::read_ubk_file_string(book_dir, "source_manifest.json")
+            .map_err(|e| ToolError {
+                error_code: "ARTIFACT_READ_FAILED".into(),
+                category: "internal".into(),
+                message: e,
+            })?
+            .ok_or_else(|| ToolError {
+                error_code: "SOURCE_MANIFEST_NOT_FOUND".into(),
+                category: "not_found".into(),
+                message: format!("source_manifest.json not found in {}", book_dir.display()),
+            })?;
+        return serde_json::from_str(&raw).map_err(|e| ToolError {
+            error_code: "SOURCE_MANIFEST_INVALID".into(),
+            category: "internal".into(),
+            message: format!("source_manifest.json 非合法 JSON: {e}"),
+        });
+    }
     read_json_artifact(
         &book_dir.join("source_manifest.json"),
         "SOURCE_MANIFEST_NOT_FOUND",
@@ -7396,6 +7617,15 @@ fn source_manifest_value(book_dir: &Path) -> Result<serde_json::Value, ToolError
 }
 
 fn current_note_source_fingerprint(book_dir: &Path) -> Result<String, ToolError> {
+    if read_tools::ubk::is_ubk_path(book_dir) {
+        return read_tools::ubk::inspect_ubk(book_dir)
+            .map(|s| s.source_sha256)
+            .map_err(|error| ToolError {
+                error_code: "STALE_NOTE_SOURCE".into(),
+                category: "conflict".into(),
+                message: format!("current .ubk source fingerprint cannot be read: {error}"),
+            });
+    }
     let source = std::fs::read(book_dir.join("source.txt")).map_err(|error| ToolError {
         error_code: "STALE_NOTE_SOURCE".into(),
         category: "conflict".into(),
@@ -7691,6 +7921,35 @@ fn original_pdf_path(book_dir: &Path) -> Result<PathBuf, ToolError> {
 }
 
 fn route_original_pdf_file(book_dir: &Path) -> BinaryReply {
+    if read_tools::ubk::is_ubk_path(book_dir) {
+        return match read_tools::ubk::read_ubk_file_bytes(book_dir, "original.pdf") {
+            Ok(Some(body)) => BinaryReply {
+                status: 200,
+                content_type: "application/pdf".into(),
+                body,
+            },
+            Ok(None) => BinaryReply {
+                status: 404,
+                content_type: "application/json; charset=utf-8".into(),
+                body: to_body(&ToolError {
+                    error_code: "ORIGINAL_PDF_NOT_FOUND".into(),
+                    category: "not_found".into(),
+                    message: format!("original.pdf not found in {}", book_dir.display()),
+                })
+                .into_bytes(),
+            },
+            Err(e) => BinaryReply {
+                status: 500,
+                content_type: "application/json; charset=utf-8".into(),
+                body: to_body(&ToolError {
+                    error_code: "ORIGINAL_PDF_READ_FAILED".into(),
+                    category: "internal".into(),
+                    message: e,
+                })
+                .into_bytes(),
+            },
+        };
+    }
     let file = match original_pdf_path(book_dir) {
         Ok(path) => path,
         Err(e) => {
@@ -7751,6 +8010,40 @@ pub fn route_book_asset_file(book_dir: &Path, path: &str) -> Option<BinaryReply>
         return Some(route_original_pdf_file(book_dir));
     }
     let rel = path.strip_prefix("/book/assets/")?;
+    if read_tools::ubk::is_ubk_path(book_dir) {
+        for seg in rel.split('/') {
+            if seg.is_empty()
+                || seg == "."
+                || seg == ".."
+                || seg.contains('\\')
+                || seg.contains(':')
+            {
+                return Some(BinaryReply {
+                    status: 400,
+                    content_type: "text/plain; charset=utf-8".into(),
+                    body: b"invalid asset path".to_vec(),
+                });
+            }
+        }
+        let asset_rel = format!("assets/{rel}");
+        return match read_tools::ubk::read_ubk_file_bytes(book_dir, &asset_rel) {
+            Ok(Some(body)) => Some(BinaryReply {
+                status: 200,
+                content_type: mime_for_asset(Path::new(rel)).into(),
+                body,
+            }),
+            Ok(None) => Some(BinaryReply {
+                status: 404,
+                content_type: "text/plain; charset=utf-8".into(),
+                body: b"asset not found".to_vec(),
+            }),
+            Err(e) => Some(BinaryReply {
+                status: 500,
+                content_type: "text/plain; charset=utf-8".into(),
+                body: format!("asset read failed: {e}").into_bytes(),
+            }),
+        };
+    }
     let mut file = book_dir.join("assets");
     for seg in rel.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\\') || seg.contains(':') {

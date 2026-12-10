@@ -12,6 +12,17 @@ pub fn read(directory: &Path, display_title: Option<&str>) -> Option<String> {
     {
         return Some(title);
     }
+    if read_tools::ubk::is_ubk_path(directory) {
+        return read_tools::ubk::inspect_ubk(directory)
+            .ok()
+            .and_then(|summary| summary.title)
+            .or_else(|| {
+                display_title
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                    .map(str::to_owned)
+            });
+    }
     let metadata = std::fs::read(directory.join("paper_metadata.json")).ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     metadata.as_ref().and_then(|value| value["title"]["value"].as_str())

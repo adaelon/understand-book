@@ -27,6 +27,7 @@ mod ranked_search;
 pub mod reading_support;
 pub mod teach_back;
 pub mod coach_readiness;
+pub mod ubk;
 pub use ranked_search::{LexicalTextIndex, RankedSearchHit, RankedSearchResult};
 
 /// Versioned normalized-search semantics. Dependency or Unicode-data upgrades must change this
@@ -2672,6 +2673,40 @@ fn load_paper_minimap_artifacts(dir: &str) -> PaperMinimapArtifacts {
     }
 }
 
+pub(crate) fn load_paper_minimap_artifacts_from_map(
+    files: &HashMap<&str, String>,
+) -> PaperMinimapArtifacts {
+    fn parse_opt<T: DeserializeOwned>(
+        files: &HashMap<&str, String>,
+        label: &str,
+        warnings: &mut Vec<String>,
+    ) -> Option<T> {
+        match files.get(label) {
+            Some(raw) => match serde_json::from_str(raw) {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    warnings.push(format!("{label} is invalid: {error}"));
+                    None
+                }
+            },
+            None => {
+                warnings.push(format!("{label} is not attached"));
+                None
+            }
+        }
+    }
+    let mut warnings = Vec::new();
+    let source_manifest = parse_opt(files, "source_manifest.json", &mut warnings);
+    let pdf_source_map = parse_opt(files, "pdf_source_map.json", &mut warnings);
+    let pass2_audit = parse_opt(files, "pass2_audit.json", &mut warnings);
+    PaperMinimapArtifacts {
+        source_manifest,
+        pdf_source_map,
+        pass2_audit,
+        warnings,
+    }
+}
+
 fn stable_minimap_fingerprint(parts: &[String]) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
     for part in parts {
@@ -3363,9 +3398,13 @@ impl<'a> ReferentCatalog<'a> {
 }
 
 impl Book {
-    /// 从书目录(含 base.json + source.txt)加载。
+    /// 从书目录(含 base.json + source.txt)或单文件 `.ubk` 书包加载。
     pub fn load(dir: &str) -> Result<Book, String> {
-        let base_s = std::fs::read_to_string(std::path::Path::new(dir).join("base.json"))
+        let path = std::path::Path::new(dir);
+        if ubk::is_ubk_path(path) || (!path.exists() && ubk::has_ubk_extension(path)) {
+            return ubk::load_book_from_ubk(path);
+        }
+        let base_s = std::fs::read_to_string(path.join("base.json"))
             .map_err(|e| format!("读 base.json 失败: {e}"))?;
         let mut base: ReadOnlyBase =
             serde_json::from_str(&base_s).map_err(|e| format!("解析 base.json 失败: {e}"))?;

@@ -5,7 +5,10 @@ edition = "2021"
 publish = false
 
 [dependencies]
+flate2 = "1.1.9"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
 schemars = "0.8"
+sha2 = "0.10.9"
 base-schema = { path = "../base-schema" }
 book-tool-contracts = { path = "../book-tool-contracts" }
 serde = { version = "1", features = ["derive"] }

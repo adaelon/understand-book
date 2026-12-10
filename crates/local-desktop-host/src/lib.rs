@@ -304,6 +304,19 @@ async fn local_pick_directory(app: tauri::AppHandle) -> Result<Option<PathBuf>, 
 }
 
 #[tauri::command]
+async fn local_pick_ubk_file(app: tauri::AppHandle) -> Result<Option<PathBuf>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("Understand Book (.ubk)", &["ubk"])
+            .blocking_pick_file()
+            .map(|path| path.into_path().map_err(|e| e.to_string()))
+            .transpose()
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn local_import_preview(source: PathBuf) -> Result<legacy_import::ImportPreview, String> {
     tauri::async_runtime::spawn_blocking(move || legacy_import::preview(&source)).await.map_err(|e| e.to_string())?
 }
@@ -521,7 +534,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, edition: LocalEdition) {
             local_build_status, codex_plugin_status, install_codex_plugin, set_desktop_library_directory,
             desktop_provider_status, save_desktop_provider_settings, save_reading_share_image,
             desktop_model_settings, save_desktop_model_settings, test_desktop_model,
-            local_startup_status, local_pick_directory, local_import_preview, local_import_data,
+            local_startup_status, local_pick_directory, local_pick_ubk_file, local_import_preview, local_import_data,
             local_start_reading, local_open_startup_log])
         .setup(move |app| {
             let personal_launch = std::env::args().nth(1).as_deref() == Some("--personal-connection");
@@ -540,6 +553,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, edition: LocalEdition) {
             app.manage(StartupState { edition, data_home, data_dir: Mutex::new(data_dir), resources, initial_book, starting: AtomicBool::new(false) });
             app.add_capability(CapabilityBuilder::new("local-startup").windows(["main"])
                 .permission("core:default").permission("allow-local-startup-status").permission("allow-local-pick-directory")
+                .permission("allow-local-pick-ubk-file")
                 .permission("allow-local-import-preview").permission("allow-local-import-data")
                 .permission("allow-local-start-reading").permission("allow-local-open-startup-log"))?;
             let title = if edition == LocalEdition::Debug { "Understand Book · Local Debug" } else { "Understand Book · 本地版" };
@@ -564,6 +578,15 @@ pub fn run(context: tauri::Context<tauri::Wry>, edition: LocalEdition) {
                 }).build()?;
             if edition == LocalEdition::Debug || personal_launch {
                 if let Err(error) = start_reader(app.handle(), None, None, false) { app.state::<StartupState>().log(&error); }
+            } else {
+                let (auto_start, library_home) = {
+                    let state = app.state::<StartupState>();
+                    let dir = state.data_dir.lock().unwrap().clone();
+                    ((state.initial_book.is_some() || legacy_import::has_user_data(&dir)) && !legacy_import::pending(&dir), state.initial_book.is_none())
+                };
+                if auto_start {
+                    if let Err(error) = start_reader(app.handle(), None, None, library_home) { app.state::<StartupState>().log(&error); }
+                }
             }
             Ok(())
         }).build(context).expect("failed to create local Reader window");

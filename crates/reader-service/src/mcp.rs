@@ -996,7 +996,16 @@ impl LibraryMcpState {
         let mut id_counts: BTreeMap<String, usize> = BTreeMap::new();
         let ready: Vec<_> = entries
             .into_iter()
-            .filter(|e| e.route == "reader" && std::path::Path::new(&e.dir).join("source.txt").is_file())
+            .filter(|e| {
+                if e.route != "reader" {
+                    return false;
+                }
+                let p = std::path::Path::new(&e.dir);
+                p.join("source.txt").is_file()
+                    || (read_tools::ubk::is_ubk_path(p)
+                        && read_tools::ubk::inspect_ubk(p)
+                            .is_ok_and(|s| s.package_mode == read_tools::ubk::UbkMode::Full))
+            })
             .collect();
         for entry in &ready {
             *id_counts.entry(entry.book_id.clone()).or_insert(0) += 1;
@@ -1051,18 +1060,27 @@ impl LibraryMcpState {
                 message: format!("book `{trimmed}` not found in library"),
             });
         };
-        let base_mtime = record
-            .dir
-            .join("base.json")
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok();
-        let src_mtime = record
-            .dir
-            .join("source.txt")
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok();
+        let is_ubk = read_tools::ubk::is_ubk_path(&record.dir);
+        let base_mtime = if is_ubk {
+            record.dir.metadata().and_then(|m| m.modified()).ok()
+        } else {
+            record
+                .dir
+                .join("base.json")
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+        };
+        let src_mtime = if is_ubk {
+            base_mtime
+        } else {
+            record
+                .dir
+                .join("source.txt")
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+        };
         if let Some((cached_dir, cached_bm, cached_sm, book)) =
             self.loaded_books.get(&record.selector)
         {
@@ -1173,10 +1191,17 @@ pub fn library_tools_list_result() -> Value {
 }
 
 fn read_lightweight_structure_summary(book_dir: &std::path::Path) -> Value {
-    let struct_path = book_dir.join("book_structure.json");
-    let Ok(bytes) = std::fs::read(&struct_path) else {
-        let paper_meta = book_dir.join("paper_metadata.json");
-        if let Ok(pbytes) = std::fs::read(&paper_meta) {
+    let read_sidecar = |rel: &str| -> Option<Vec<u8>> {
+        if read_tools::ubk::is_ubk_path(book_dir) {
+            read_tools::ubk::read_ubk_file_bytes(book_dir, rel)
+                .ok()
+                .flatten()
+        } else {
+            std::fs::read(book_dir.join(rel)).ok()
+        }
+    };
+    let Some(bytes) = read_sidecar("book_structure.json") else {
+        if let Some(pbytes) = read_sidecar("paper_metadata.json") {
             if let Ok(pval) = serde_json::from_slice::<Value>(&pbytes) {
                 return json!({
                     "available": false,
@@ -2521,5 +2546,181 @@ mod tests {
             .contains("Rubric alignment"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn library_mcp_and_reader_assets_serve_ubk_single_file_directly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("src-book");
+        std::fs::create_dir_all(src_dir.join("assets")).unwrap();
+        let source = "# 单文件书包直读验证\n\n通过 SQLite 单文件容器同时服务 Agent 与本地阅读器。\n";
+        let end = source.encode_utf16().count();
+        std::fs::write(src_dir.join("source.txt"), source).unwrap();
+        std::fs::write(
+            src_dir.join("base.json"),
+            serde_json::to_vec(&json!({
+                "book_id": "ubk-only-book",
+                "lid_nodes": [
+                    {
+                        "lid": "1",
+                        "path": [1],
+                        "kind": "chapter",
+                        "span": { "start": 0, "end": end },
+                        "children": ["1.1"]
+                    },
+                    {
+                        "lid": "1.1",
+                        "path": [1, 1],
+                        "kind": "paragraph",
+                        "span": { "start": 0, "end": end },
+                        "children": []
+                    }
+                ],
+                "graph_nodes": [],
+                "graph_edges": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.join("book_structure.json"),
+            serde_json::to_vec(&json!({
+                "header": {
+                    "book_id": "ubk-only-book",
+                    "book_version": "v1",
+                    "profile_id": "technical_learning",
+                    "profile_version": "1",
+                    "core_schema_version": "1",
+                    "generated_at": "2026-12-09T00:00:00Z"
+                },
+                "spine": [{
+                    "lid": "1",
+                    "role": "foundation",
+                    "summary": { "text": "单文件人机同源", "evidence_lids": ["1.1"] },
+                    "key_stop_ids": ["ks1"],
+                    "depends_on": []
+                }],
+                "throughlines": [],
+                "key_stops": [{
+                    "id": "ks1",
+                    "lid": "1.1",
+                    "type": "claim",
+                    "title": "核心主张",
+                    "reason": { "text": "无需解压直接加载", "evidence_lids": ["1.1"] }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let cover_bytes = b"\x89PNG\r\n\x1a\ncover-payload";
+        std::fs::write(src_dir.join("assets/cover.png"), cover_bytes).unwrap();
+        std::fs::write(
+            src_dir.join("asset_manifest.json"),
+            serde_json::to_vec(&json!({
+                "version": "asset_manifest.v1",
+                "book_id": "ubk-only-book",
+                "cover": { "stored_path": "assets/cover.png" },
+                "images": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let library_root = tmp.path().join(".understand-book");
+        std::fs::create_dir_all(&library_root).unwrap();
+        let ubk_path = library_root.join("ubk-only-book.ubk");
+        read_tools::ubk::pack_ubk(
+            &src_dir,
+            &ubk_path,
+            &read_tools::ubk::PackUbkOptions::default(),
+        )
+        .unwrap();
+
+        // Also place an unhydrated lens package beside it to ensure catalog discovery stays safe.
+        let lens_path = library_root.join("lens-skeleton.ubk");
+        read_tools::ubk::pack_ubk(
+            &src_dir,
+            &lens_path,
+            &read_tools::ubk::PackUbkOptions {
+                mode: read_tools::ubk::UbkMode::Lens,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Remove original directory so ONLY `.ubk` files exist!
+        std::fs::remove_dir_all(&src_dir).unwrap();
+
+        let entries = crate::list_mixed_book_library(&library_root);
+        assert_eq!(entries.len(), 2);
+        let full_entry = entries
+            .iter()
+            .find(|e| e.name == "ubk-only-book.ubk")
+            .unwrap();
+        assert_eq!(full_entry.route, "reader");
+        assert_eq!(full_entry.title.as_deref(), Some("单文件书包直读验证"));
+        assert!(full_entry.cover.is_some());
+
+        let lens_entry = entries
+            .iter()
+            .find(|e| e.name == "lens-skeleton.ubk")
+            .unwrap();
+        assert_eq!(lens_entry.route, "workbench");
+
+        let mut lib = LibraryMcpState::new(library_root.clone()).unwrap();
+        let listed = handle_library_jsonrpc_message(
+            &mut lib,
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"library_list_books","arguments":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(listed["result"]["isError"], false);
+        assert_eq!(listed["result"]["structuredContent"]["book_count"], 1);
+        assert_eq!(
+            listed["result"]["structuredContent"]["books"][0]["book_id"],
+            "ubk-only-book"
+        );
+        assert_eq!(
+            listed["result"]["structuredContent"]["books"][0]["structure"]["available"],
+            true
+        );
+
+        let text_res = handle_library_jsonrpc_message(
+            &mut lib,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"book_text","arguments":{"book_id":"ubk-only-book","lid":"1.1"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(text_res["result"]["isError"], false, "{text_res}");
+        assert!(text_res["result"]["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("人机同源")
+            || text_res["result"]["structuredContent"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("单文件容器"));
+
+        // Verify Reader asset & cover & workbench snapshot directly against `.ubk`!
+        let asset_reply =
+            crate::route_book_asset_file(&ubk_path, "/book/assets/cover.png").unwrap();
+        assert_eq!(asset_reply.status, 200);
+        assert_eq!(asset_reply.body, cover_bytes);
+
+        let cover_url = full_entry
+            .cover
+            .as_ref()
+            .unwrap()
+            .url
+            .strip_prefix("/api")
+            .unwrap();
+        let cover_reply =
+            crate::book_cover::route_local_for_root(&library_root, cover_url).unwrap();
+        assert_eq!(cover_reply.status, 200);
+        assert_eq!(cover_reply.body, cover_bytes);
+
+        let loaded_book = Book::load(ubk_path.to_str().unwrap()).unwrap();
+        let wb = crate::build_workbench_snapshot(&loaded_book, &ubk_path, false);
+        let wb_json: Value = serde_json::from_str(&wb.body).unwrap();
+        assert_eq!(wb_json["book_id"], "ubk-only-book");
+        assert_eq!(wb_json["readiness"]["route"], "reader");
     }
 }

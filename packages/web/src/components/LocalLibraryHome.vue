@@ -21,7 +21,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   navigate: [page: LibraryPage]; refresh: []; settings: []; picker: [mode: 'open' | 'create'];
-  open: [book: BookLibraryEntry, action: LocalBookAction]; resume: []; resumeExternal: [];
+  open: [book: BookLibraryEntry, action: LocalBookAction]; openUbk: []; resume: []; resumeExternal: [];
 }>();
 const selectedDir = ref('');
 const selected = computed(() => props.books.find(book => book.dir === selectedDir.value));
@@ -92,6 +92,7 @@ function navigate(page: LibraryPage) { selectedDir.value = ''; emit('navigate', 
         </div>
         <div class="actions">
           <button v-if="externalBook && !loading && (page === 'materials' || page === 'courses')" :title="externalBook" :disabled="busy" @click="emit('resumeExternal')">{{ t('继续阅读') }}</button>
+          <button v-if="(page === 'materials' || page === 'courses') && native" :disabled="busy" @click="emit('openUbk')"><BookOpen :size="16" />{{ t('打开 .ubk 书包') }}</button>
           <button v-if="page === 'materials'" :disabled="busy" @click="emit('picker','open')"><FolderOpen :size="16" />{{ t('打开已有资料') }}</button>
           <button v-if="page === 'materials' && canCreate" :disabled="busy" @click="emit('picker','create')"><Plus :size="16" />{{ t('新建论文书') }}</button>
           <button v-if="page === 'courses' && resumeTitle" :title="resumeTitle" :disabled="busy" @click="emit('resume')">{{ t('继续学习') }}</button>
@@ -146,6 +147,7 @@ p { color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
 .shelf button:disabled { opacity:.55; cursor:wait; }
 .shelf .primary { background:var(--brand-accent); border-color:var(--brand-accent); color:var(--brand-on-accent); }
 .collection-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr)); gap:18px; margin-top:24px; }
+.collection-list > * { content-visibility:auto; contain-intrinsic-size:auto 220px; }
 .book-intro { padding:22px 26px; border-radius:12px; background:var(--surface-soft); }
 .detail-cover { width:78px; flex:none; }
 .shelf .back-link { margin:6px 0 14px; border:0; padding-inline:0; color:var(--steel); }

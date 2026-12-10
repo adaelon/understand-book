@@ -3155,10 +3155,13 @@ version = "0.0.0"
 dependencies = [
  "base-schema",
  "book-tool-contracts",
+ "flate2",
  "quick-xml",
+ "rusqlite",
  "schemars 0.8.22",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "ts-rs",
  "unicode-casefold",

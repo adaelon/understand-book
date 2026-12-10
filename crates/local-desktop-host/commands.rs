@@ -14,6 +14,7 @@ pub const COMMANDS: &[&str] = &[
     "save_reading_share_image",
     "local_startup_status",
     "local_pick_directory",
+    "local_pick_ubk_file",
     "local_import_preview",
     "local_import_data",
     "local_start_reading",

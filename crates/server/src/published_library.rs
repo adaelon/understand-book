@@ -331,6 +331,14 @@ impl PublishedLibrary {
         let input = input.as_path();
         let root = self.control.writer.root().join("library");
         fs::create_dir_all(root.join("staging")).map_err(|_| storage())?;
+        let ubk_unpacked = if read_tools::ubk::is_ubk_path(input) {
+            let tmp = tempfile::tempdir_in(root.join("staging")).map_err(|_| storage())?;
+            read_tools::ubk::unpack_ubk(input, tmp.path()).map_err(|_| invalid())?;
+            Some(tmp)
+        } else {
+            None
+        };
+        let input = ubk_unpacked.as_ref().map_or(input, |tmp| tmp.path());
         let stage = tempfile::tempdir_in(root.join("staging")).map_err(|_| storage())?;
         dependencies(input, stage.path())?;
         let book_id = read_json(&stage.path().join("base.json"))?["book_id"].as_str().ok_or_else(invalid)?.to_string();

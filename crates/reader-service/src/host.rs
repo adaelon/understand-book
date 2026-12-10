@@ -1498,16 +1498,23 @@ fn start_server_with_initial_models(
         },
         Some(book_dir) => {
             let requested = book_dir.to_string_lossy().into_owned();
-            let (dir, saved_top) = select_start_book(requested, session.as_ref());
+            let (dir, saved_top) = if read_tools::ubk::is_ubk_path(&book_dir) {
+                let top = session
+                    .as_ref()
+                    .and_then(|s| s.top_lid_for_dir(&requested).map(str::to_string));
+                (requested, top)
+            } else {
+                select_start_book(requested, session.as_ref())
+            };
             let book =
                 Book::load(&dir).map_err(|error| format!("failed to load book {dir}: {error}"))?;
             (dir, book, saved_top)
         }
         None => {
-            if let Some(saved) = session
-                .as_ref()
-                .filter(|saved| Path::new(&saved.current_book_dir).is_dir())
-            {
+            if let Some(saved) = session.as_ref().filter(|saved| {
+                let p = Path::new(&saved.current_book_dir);
+                p.is_dir() || read_tools::ubk::is_ubk_path(p)
+            }) {
                 if let Ok(book) = Book::load(&saved.current_book_dir) {
                     let dir = saved.current_book_dir.clone();
                     let top = saved.top_lid_for_dir(&dir).map(str::to_string);
@@ -2085,12 +2092,30 @@ fn start_server_with_initial_models(
                             continue;
                         }
                         if method == "GET" {
+                            if split_url(&api_url).0 == "/book/library/cover" {
+                                let library_root = {
+                                    let guard = state
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    crate::state_library_root(&guard)
+                                };
+                                if let Some(reply) = crate::book_cover::route_local_for_root(&library_root, &api_url) {
+                                    let is_ok = reply.status == 200;
+                                    let mut response = response_from_binary(reply);
+                                    if is_ok {
+                                        if let Ok(cache) = Header::from_bytes(&b"Cache-Control"[..], &b"public, max-age=3600"[..]) {
+                                            response.add_header(cache);
+                                        }
+                                    }
+                                    let _ = request.respond(response);
+                                    continue;
+                                }
+                            }
                             let asset = {
                                 let guard = state
                                     .lock()
                                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                crate::book_cover::route_local(&guard, &api_url)
-                                    .or_else(|| crate::route_workspace_asset_file(&guard.workspace, &api_url))
+                                crate::route_workspace_asset_file(&guard.workspace, &api_url)
                             };
                             if let Some(reply) = asset {
                                 let _ = request.respond(response_from_binary(reply));
@@ -2237,6 +2262,7 @@ fn is_resident_turn_request(method: &str, url: &str) -> bool {
 struct StaticReply {
     status: u16,
     content_type: &'static str,
+    cache_control: Option<&'static str>,
     body: Vec<u8>,
 }
 
@@ -2272,20 +2298,30 @@ fn static_response(dist: &Path, method: &str, url: &str) -> Option<StaticReply> 
     }
     let (path, _) = split_url(url);
     let requested = static_path(dist, path)?;
-    let file = if requested.is_file() {
+    let is_real_file = requested.is_file();
+    let file = if is_real_file {
         requested
     } else {
         dist.join("index.html")
+    };
+    let cache_control = if !is_real_file || path == "/" || path.ends_with(".html") {
+        Some("no-cache")
+    } else if path.starts_with("/assets/") {
+        Some("public, max-age=31536000, immutable")
+    } else {
+        Some("public, max-age=3600")
     };
     Some(match std::fs::read(&file) {
         Ok(body) => StaticReply {
             status: 200,
             content_type: mime_for(&file),
+            cache_control,
             body,
         },
         Err(_) => StaticReply {
             status: 404,
             content_type: "text/plain; charset=utf-8",
+            cache_control: None,
             body: format!("web dist not found: {}", dist.display()).into_bytes(),
         },
     })
@@ -2349,9 +2385,13 @@ fn response_from_json(status: u16, body: String) -> Response<std::io::Cursor<Vec
 fn response_from_static(reply: StaticReply) -> Response<std::io::Cursor<Vec<u8>>> {
     let header = Header::from_bytes(&b"Content-Type"[..], reply.content_type.as_bytes())
         .expect("valid content-type header");
-    Response::from_data(reply.body)
+    let mut response = Response::from_data(reply.body)
         .with_status_code(reply.status)
-        .with_header(header)
+        .with_header(header);
+    if let Some(cache) = reply.cache_control.and_then(|v| Header::from_bytes(&b"Cache-Control"[..], v.as_bytes()).ok()) {
+        response.add_header(cache);
+    }
+    response
 }
 
 fn response_from_binary(reply: crate::BinaryReply) -> Response<std::io::Cursor<Vec<u8>>> {

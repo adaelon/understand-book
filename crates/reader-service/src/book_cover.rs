@@ -2,7 +2,7 @@ use std::path::{Component, Path};
 use serde::Serialize;
 use serde_json::Value;
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CoverDescriptor {
     pub kind: &'static str,
     pub url: String,
@@ -20,6 +20,11 @@ fn image_path(value: &Value, directory: &Path) -> Option<String> {
 }
 
 pub(crate) fn image(directory: &Path) -> Option<String> {
+    if read_tools::ubk::is_ubk_path(directory) {
+        return read_tools::ubk::inspect_ubk(directory)
+            .ok()
+            .and_then(|summary| summary.cover_stored_path);
+    }
     let manifest: Value = serde_json::from_slice(&std::fs::read(directory.join("asset_manifest.json")).ok()?).ok()?;
     if let Some(path) = image_path(&manifest["cover"]["stored_path"], directory) { return Some(path); }
     // Existing bundles already contain some EPUB covers as ordinary image assets.
@@ -36,7 +41,16 @@ pub(crate) fn image(directory: &Path) -> Option<String> {
 }
 
 pub(crate) fn local(directory: &Path) -> Option<CoverDescriptor> {
-    let kind = if image(directory).is_some() { "image" }
+    let kind = if read_tools::ubk::is_ubk_path(directory) {
+        let summary = read_tools::ubk::inspect_ubk(directory).ok()?;
+        if summary.cover_stored_path.is_some() {
+            "image"
+        } else if summary.has_original_pdf {
+            "pdf"
+        } else {
+            return None;
+        }
+    } else if image(directory).is_some() { "image" }
         else if crate::original_pdf_path(directory).ok().is_some_and(|p| p.is_file()) { "pdf" }
         else { return None; };
     let query = url::form_urlencoded::Serializer::new(String::new())
@@ -64,20 +78,57 @@ pub fn published(directory: &Path, manifest: &crate::published_library::Publicat
     })
 }
 
-pub(crate) fn route_local(state: &crate::AppState, url: &str) -> Option<crate::BinaryReply> {
+fn is_authorized_library_book_dir(library_root: &Path, requested: &str) -> bool {
+    let candidate = Path::new(requested);
+    let is_ubk = read_tools::ubk::is_ubk_path(candidate);
+    if !is_ubk && !candidate.is_dir() {
+        return false;
+    }
+    let has_entry = is_ubk
+        || candidate.join("base.json").is_file()
+        || crate::read_workbench_input_manifest(candidate).ok().flatten().is_some();
+    if !has_entry {
+        return false;
+    }
+    if candidate.parent() == Some(library_root) {
+        return true;
+    }
+    if let (Ok(canon_cand), Ok(canon_root)) = (candidate.canonicalize(), library_root.canonicalize()) {
+        if canon_cand.parent() == Some(canon_root.as_path()) {
+            return true;
+        }
+    }
+    crate::read_library_registry(library_root)
+        .workspaces
+        .iter()
+        .any(|entry| {
+            entry == requested
+                || Path::new(entry) == candidate
+                || (Path::new(entry).canonicalize().ok() == candidate.canonicalize().ok()
+                    && candidate.canonicalize().is_ok())
+        })
+}
+
+pub(crate) fn route_local_for_root(library_root: &Path, url: &str) -> Option<crate::BinaryReply> {
     let (path, query) = crate::parse_query(url);
     if path != "/book/library/cover" { return None; }
-    let requested = query.get("dir");
-    let book = crate::list_mixed_book_library(&crate::state_library_root(state)).into_iter()
-        .find(|entry| Some(&entry.dir) == requested);
-    if let Some(book) = book {
-        let directory = Path::new(&book.dir);
+    if let Some(requested) = query.get("dir").filter(|dir| is_authorized_library_book_dir(library_root, dir)) {
+        let directory = Path::new(requested);
         if let Some(image) = image(directory) {
             return crate::route_book_asset_file(directory, &format!("/book/{image}"));
         }
-        if crate::original_pdf_path(directory).is_ok() { return Some(crate::route_original_pdf_file(directory)); }
+        if read_tools::ubk::is_ubk_path(directory) {
+            if read_tools::ubk::inspect_ubk(directory).is_ok_and(|s| s.has_original_pdf) {
+                return Some(crate::route_original_pdf_file(directory));
+            }
+        } else if crate::original_pdf_path(directory).is_ok() { return Some(crate::route_original_pdf_file(directory)); }
     }
     Some(crate::BinaryReply { status: 404, content_type: "text/plain; charset=utf-8".into(), body: b"cover not found".to_vec() })
+}
+
+#[allow(dead_code)]
+pub(crate) fn route_local(state: &crate::AppState, url: &str) -> Option<crate::BinaryReply> {
+    route_local_for_root(&crate::state_library_root(state), url)
 }
 
 #[cfg(test)]

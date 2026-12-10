@@ -2,13 +2,13 @@
 import { notesOwner, pendingNoteSource, noteSourceError, editThought, keepNoteDraft, notesPanel, openPersonalNotes, personalNotes, registerThoughtContext, startThought } from './personal-notes';
 import { pendingUnderstandingAction, type UnderstandingAction, type UnderstandingReference } from './note-thinking';
 import { pendingKnowledgeReference } from './knowledge-tree';
-import UnderstandingMap from './components/UnderstandingMap.vue';
+const UnderstandingMap = defineAsyncComponent(() => import('./components/UnderstandingMap.vue'));
 import { claimWarmupOffer, examDailyCount, MarginTracker, marginEnabled, marginQuietToday, recordMarginIgnored, setMarginEnabled, today, WARMUP_LIMIT } from './practice-pacing';
 import { t as uiText, getLocale } from './i18n';
 
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, toRaw, watch } from "vue";
+import { computed, defineAsyncComponent, markRaw, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, toRaw, watch } from "vue";
 import { createYeyeFeedback } from './yeye-feedback';
-import ShareImagePanel from './components/ShareImagePanel.vue';
+const ShareImagePanel = defineAsyncComponent(() => import('./components/ShareImagePanel.vue'));
 import { answerShareSource, deliveredAnswerText, excerptShareSource, noteShareSource, shareHighlightKey, shareNoteKey, sharePresentationKey, type ShareSource } from './reading-share';
 import { deliveredPage } from './presentation-workspace';
 import { FolderOpen, Highlighter, Languages, MessageSquareText, RotateCcw, Save, Sparkles, X } from "@lucide/vue";
@@ -33,8 +33,8 @@ import BookCover from './components/BookCover.vue';
 import { bookTitle } from './book-title';
 import LocalLibraryHome, { type LibraryPage, type LocalBookAction } from './components/LocalLibraryHome.vue';
 import WorkspaceDestinations from './components/WorkspaceDestinations.vue';
-import VideoReaderPane from './components/VideoReaderPane.vue';
-import MusicReaderPane from './components/MusicReaderPane.vue';
+const VideoReaderPane = defineAsyncComponent(() => import('./components/VideoReaderPane.vue'));
+const MusicReaderPane = defineAsyncComponent(() => import('./components/MusicReaderPane.vue'));
 import type { MusicContext, MusicQuestionContext } from './music-api';
 import { mediaSourceStart, type MediaSourceSnapshot } from './api';
 import { createVideoQuestion, videoWindowId } from './video-question';
@@ -42,7 +42,7 @@ import { createVideoAdoption } from './video-adoption';
 import type { PublishedVideo, VideoPlayback } from './video-api';
 import type { VideoQuestionContext } from '../../core/src/generated/VideoQuestionContext';
 import { publishedUrl, localRequest, courseCollection as sharedWorkspaces } from './reader-host';
-import LoadingAnimation from './components/LoadingAnimation.vue';
+const LoadingAnimation = defineAsyncComponent(() => import('./components/LoadingAnimation.vue'));
 import type { ScrollAnchor } from './reader-text-anchor';
 import type { PaginationSource } from './reader-pagination';
 import { ReaderWindowTextCache } from './reader-window-text';
@@ -254,11 +254,12 @@ import {
   type MarkedSourceRange,
 } from "./markdown-source-map";
 import { desktopLibraryNeedsSelection } from "./desktop-library";
-import MagpieSetup from "./components/MagpieSetup.vue";
-import ModelProviderSettings from "./components/ModelProviderSettings.vue";
-import PersonalConnectionSettings, { type PersonalAccess } from "./components/PersonalConnectionSettings.vue";
-import VoiceModelSettings from "./components/VoiceModelSettings.vue";
-import LearningExtensions from "./components/LearningExtensions.vue";
+const MagpieSetup = defineAsyncComponent(() => import("./components/MagpieSetup.vue"));
+const ModelProviderSettings = defineAsyncComponent(() => import("./components/ModelProviderSettings.vue"));
+const PersonalConnectionSettings = defineAsyncComponent(() => import("./components/PersonalConnectionSettings.vue"));
+import type { PersonalAccess } from "./components/PersonalConnectionSettings.vue";
+const VoiceModelSettings = defineAsyncComponent(() => import("./components/VoiceModelSettings.vue"));
+const LearningExtensions = defineAsyncComponent(() => import("./components/LearningExtensions.vue"));
 import PersonalNavigation, { type ExternalPassage } from "./components/PersonalNavigation.vue";
 import type { ModelSettingsClient, ModelSettingsStatus } from "./desktop-provider";
 import { rangeToMarkdown } from "./selection";
@@ -302,13 +303,13 @@ import ConversationLearningGoal from './components/ConversationLearningGoal.vue'
 import { currentLearningSection, learningPurposeLabel, type LearningPurposeStart, type LearningScopeKind, type LearningScopeOption } from './learning-purpose';
 import { provideReadingGuidance } from './reading-guidance';
 import type { LearningPurpose } from './generated/LearningPurpose';
-import TutorPanel from './components/TutorPanel.vue';
+const TutorPanel = defineAsyncComponent(() => import('./components/TutorPanel.vue'));
 import { useTutorControl } from './useTutorControl';
-import BuildWorkbenchPane from "./components/BuildWorkbenchPane.vue";
-import BuildIntentPane from "./components/BuildIntentPane.vue";
+const BuildWorkbenchPane = defineAsyncComponent(() => import("./components/BuildWorkbenchPane.vue"));
+const BuildIntentPane = defineAsyncComponent(() => import("./components/BuildIntentPane.vue"));
 import FileDropField from "./components/FileDropField.vue";
 import LeftRail from "./components/LeftRail.vue";
-import PdfReaderPane from "./components/PdfReaderPane.vue";
+const PdfReaderPane = defineAsyncComponent(() => import("./components/PdfReaderPane.vue"));
 import ReaderPane from "./components/ReaderPane.vue";
 import ReaderWorkspace, { type WorkspaceAuxTab } from "./components/ReaderWorkspace.vue";
 import NoteEditorPanel from "./components/NoteEditorPanel.vue";
@@ -317,8 +318,8 @@ import ClosedBookPractice from "./components/ClosedBookPractice.vue";
 import type { ClosedBookPractice as ClosedBookState } from "./generated/ClosedBookPractice";
 import ProductTour from './components/ProductTour.vue';
 import type { ProductTourStep } from './product-tour';
-import BoardWorkspace from './components/BoardWorkspace.vue';
-import NotesWorkspace from './components/NotesWorkspace.vue';
+const BoardWorkspace = defineAsyncComponent(() => import('./components/BoardWorkspace.vue'));
+const NotesWorkspace = defineAsyncComponent(() => import('./components/NotesWorkspace.vue'));
 import type { WorkspaceNoteImportSource, WorkspaceNoteSourceRequest } from './api';
 import { mergeBoardDeliveries, type BoardQuestionRequest, type BoardRunView, type BoardLocation } from './board-workspace';
 import type { BoardFollowUp } from './generated/BoardFollowUp';
@@ -2816,6 +2817,10 @@ async function init() {
     intentArtifacts.value = null;
     intentArtifactsLoading.value = false;
     intentArtifactsError.value = null;
+    const prefetchShelf = startOnShelf ? loadBookLibrary() : null;
+    const speculativeMedia = !startOnShelf
+      ? Promise.all([api.videoPlayback(), api.musicContext()])
+      : null;
     const desktop = network.value.enabled ? { desktop_host: false, reader_only: true, active_book: true, book_dir: null, library_root: "", library_root_available: true } : await api.desktopStatus().catch((error) => {
       if (error instanceof ApiError && error.status === 404) return null;
       throw error;
@@ -2829,19 +2834,21 @@ async function init() {
     desktopNeedsBook.value = Boolean(desktop && !desktop.active_book);
     activeBookDir.value = desktop?.book_dir ?? null;
     if (desktopLibraryNeedsSelection(desktop)) {
+      void speculativeMedia?.catch(() => {});
       desktopSettingsSection.value = 'general';
       desktopSettingsOpen.value = true;
       bookPickerOpen.value = false;
       return;
     }
     if (startOnShelf || (desktop && !desktop.active_book)) {
+      void speculativeMedia?.catch(() => {});
       startOnShelf = false;
       setLocalPage(localPage.value ?? 'courses');
-      await loadBookLibrary();
+      await (prefetchShelf ?? loadBookLibrary());
       return;
     }
     desktopNeedsBook.value = false;
-    const [video, initialMusic] = await Promise.all([api.videoPlayback(), api.musicContext()]);
+    const [video, initialMusic] = await (speculativeMedia ?? Promise.all([api.videoPlayback(), api.musicContext()]));
     let music = initialMusic;
     if (!current()) return;
     // Standalone listening resumes the current calibration of the same recording.
@@ -3068,6 +3075,25 @@ async function ensureReaderModel(presentation = false) {
 }
 function showSettingsDialog(element: unknown) {
   if (element instanceof HTMLDialogElement && !element.open) element.showModal();
+}
+
+async function openUbkFile() {
+  bookPickerError.value = "";
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      directory: false,
+      multiple: false,
+      title: uiText('选择 .ubk 书包文件'),
+      filters: [{ name: 'Understand Book (.ubk)', extensions: ['ubk'] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    bookPickerDir.value = selected;
+    const opened = await submitOpenBook(selected);
+    if (opened && localPage.value) setLocalPage(null);
+  } catch (error) {
+    bookPickerError.value = error instanceof Error ? error.message : String(error);
+  }
 }
 
 async function chooseDesktopLibraryDirectory() {
@@ -6567,7 +6593,10 @@ async function showLocalPage(page: LibraryPage) {
   }
   const enteringLibrary = !localPage.value;
   setLocalPage(page);
-  if (enteringLibrary) await loadBookLibrary();
+  if (enteringLibrary) {
+    if (bookPickerBooks.value.length > 0) void loadBookLibrary();
+    else await loadBookLibrary();
+  }
 }
 
 function showLocalPicker(mode: 'open' | 'create') {
@@ -6789,8 +6818,7 @@ async function submitOpenBook(dir = bookPickerDir.value) {
     tutorPanelOpen.value = false;
     desktopNeedsBook.value = false;
     resetBookSessionUi();
-    await init();
-    await tutor.load();
+    await Promise.all([init(), tutor.load()]);
     if (workspaceInitializationFailed) throw new Error(workspaceInitializationError ?? uiText('本材料暂时无法打开。'));
     bookPickerOpen.value = false;
     if (localPage.value && !shelfBusy.value) setLocalPage(null);
@@ -6825,7 +6853,7 @@ watch(sending, (next,previous) => { if (previous && !next) {
     <LocalLibraryHome v-if="localPage" :page="localPage" :books="bookPickerBooks" :root="bookPickerRoot || desktopLibraryRoot"
       :active-dir="activeBookDir" :busy="shelfBusy || openingBook" :loading="bookPickerLoading" :error="bookPickerError"
       :native="nativeSettings" :can-create="desktopHost && !readerOnly" :resume-title="localLearningTask?.title"
-      @navigate="showLocalPage" @refresh="loadBookLibrary" @settings="openDesktopSettings" @picker="showLocalPicker" @open="openShelfBook" @resume-external="activeBookDir && submitOpenBook(activeBookDir)"
+      @navigate="showLocalPage" @refresh="loadBookLibrary" @settings="openDesktopSettings" @picker="showLocalPicker" @open="openShelfBook" @open-ubk="openUbkFile" @resume-external="activeBookDir && submitOpenBook(activeBookDir)"
       @resume="setLocalPage(null); resumeLocalLearningTask()" />
     <div class="reader-surfaces" v-show="!localPage">
     <TopBar
@@ -7039,7 +7067,10 @@ watch(sending, (next,previous) => { if (previous && !next) {
         <div v-if="bookPickerMode === 'open'" class="book-picker-body">
           <div class="book-picker-toolbar">
             <span>{{ bookPickerBooks.length }} {{ uiText('份阅读材料') }}</span>
-            <button :disabled="bookPickerLoading || openingBook" @click="loadBookLibrary">{{ bookPickerLoading ? uiText('加载中') : uiText('刷新') }}</button>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button v-if="desktopHost" :disabled="openingBook" @click="openUbkFile">{{ uiText('选择 .ubk 文件') }}</button>
+              <button :disabled="bookPickerLoading || openingBook" @click="loadBookLibrary">{{ bookPickerLoading ? uiText('加载中') : uiText('刷新') }}</button>
+            </div>
           </div>
           <p v-if="bookPickerError" class="book-picker-error">{{ bookPickerError }}</p>
           <p v-if="bookPickerLoading" class="book-picker-state">{{ uiText('正在查找阅读材料…') }}</p>
